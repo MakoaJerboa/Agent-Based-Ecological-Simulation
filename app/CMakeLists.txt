@@ -1,0 +1,2 @@
+add_executable(RabbitSim RabbitSim.cpp)
+target_link_libraries(RabbitSim PUBLIC SimulationLib)

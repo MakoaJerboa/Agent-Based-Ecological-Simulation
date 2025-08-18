@@ -3,6 +3,9 @@
 #include <catch2/matchers/catch_matchers_all.hpp>
 #include <unordered_map>
 #include <random>
+#include <queue>
+#include <algorithm>
+#include <limits>
 
 using namespace Catch::Matchers;
 
@@ -196,4 +199,139 @@ TEST_CASE("eatGrassAt throws std::out_of_range for out of bounds positions", "[g
     REQUIRE(g.foodAvailable() == food_before);
     // The food history should be empty as it wasn't updated
     REQUIRE(g.foodHistory().empty());
+}
+
+// Helper function to count the number of tiles of a specific type.
+static std::size_t countType(const Grid& g, Grid::TileType t) {
+    std::size_t c = 0;
+    for (std::size_t y = 0; y < g.height(); ++y)
+        for (std::size_t x = 0; x < g.width(); ++x)
+            if (g.tileAt(x, y) == t) ++c;
+    return c;
+}
+
+TEST_CASE("placeContinuousWater creates a continuous pond and never overwrites non Ground",
+          "[grid][water][continuous]") {
+    Grid g(20, 20);
+
+    // Generate a grid and fill it with everything except water.
+    std::mt19937 rng(2025);
+    g.initialiseRandomTiles(40, 0, 30, rng);
+    
+    // Count how many tiles of each type there are.
+    const std::size_t grassBefore = countType(g, Grid::TileType::Grass);
+    const std::size_t shrubBefore = countType(g, Grid::TileType::Shrubbery);
+    const std::size_t groundBefore = countType(g, Grid::TileType::Ground);
+
+    // Place a continuous body of water.
+    const std::size_t requested = 50;
+    const std::size_t placed = g.placeContinuousWater(requested, 1337);
+
+    // Ensure water was placed within expected bounds.
+    REQUIRE(placed >= 1);
+    REQUIRE(placed <= requested);
+
+    // Ensure no non Ground tiles were overwritten.
+    REQUIRE(countType(g, Grid::TileType::Grass) == grassBefore);
+    REQUIRE(countType(g, Grid::TileType::Shrubbery) == shrubBefore);
+
+    // Ensure all placed water is accounted for.
+    REQUIRE(countType(g, Grid::TileType::Water) == placed);
+
+    // Find a water start.
+    bool found = false;
+    std::size_t sx = 0, sy = 0;
+    for (std::size_t y = 0; y < g.height() && !found; ++y)
+        for (std::size_t x = 0; x < g.width() && !found; ++x)
+            if (g.tileAt(x, y) == Grid::TileType::Water) { sx = x; sy = y; found = true; }
+    REQUIRE(found);
+
+    // Count the connected water tiles.
+    const std::size_t W = g.width(), H = g.height();
+    std::vector<char> seen(W * H, 0);
+    auto lin = [&](std::size_t x, std::size_t y) { return y * W + x; };
+
+    // Start from the first water tile.
+    std::queue<std::pair<std::size_t,std::size_t>> q;
+    seen[lin(sx, sy)] = 1;
+    q.push({sx, sy});
+
+    // Initial count should be 0
+    std::size_t connected = 0;
+
+    // Iterate through cells and count connected water tiles.
+    while (!q.empty()) {
+        auto [x, y] = q.front(); q.pop();
+        ++connected;
+
+        auto tryPush = [&](std::size_t nx, std::size_t ny){
+            if (nx < g.width() && ny < g.height()
+                && !seen[lin(nx, ny)]
+                && g.tileAt(nx, ny) == Grid::TileType::Water) {
+                seen[lin(nx, ny)] = 1;
+                q.push({nx, ny});
+            }
+        };
+        if (x > 0)             tryPush(x-1, y);
+        if (x + 1 < g.width()) tryPush(x+1, y);
+        if (y > 0)             tryPush(x, y-1);
+        if (y + 1 < g.height())tryPush(x, y+1);
+    }
+
+    // Ensure all connected water tiles are accounted for.
+    REQUIRE(connected == placed);
+
+    // Ensure no non water tiles were overwritten.
+    REQUIRE(countType(g, Grid::TileType::Ground) == groundBefore - placed);
+}
+
+TEST_CASE("placeContinuousWater respects obstacles and returns early when stuck",
+          "[grid][water][early]") {
+    // Create a 7x7 grid of bushes.
+    Grid g(7, 7);
+    for (std::size_t y = 0; y < g.height(); ++y)
+        for (std::size_t x = 0; x < g.width(); ++x)
+            GridTestAccess::setTerrainAt(g, x, y, Grid::TileType::Shrubbery);
+
+    // Create 5 Ground tiles around the bushes.
+    const std::vector<std::pair<std::size_t,std::size_t>> island{
+        {3,3},{3,2},{3,4},{2,3},{4,3}
+    };
+    for (auto [x,y] : island)
+        GridTestAccess::setTerrainAt(g, x, y, Grid::TileType::Ground);
+
+    // Ask for more water than the island can provide.
+    const std::size_t placed = g.placeContinuousWater(10, 69);
+
+    // Only the island size could be converted.
+    REQUIRE(placed == island.size());
+
+    // Verify no shrub cell was overwritten.
+    for (std::size_t y = 0; y < g.height(); ++y)
+        for (std::size_t x = 0; x < g.width(); ++x) {
+            const bool onIsland = std::find(island.begin(), island.end(), std::pair{x,y}) != island.end();
+            if (!onIsland) {
+                REQUIRE(g.tileAt(x, y) == Grid::TileType::Shrubbery);
+            }
+        }
+}
+
+TEST_CASE("placeContinuousWater never converts Grass tiles", "[grid][water][safety]") {
+    Grid g(10, 6);
+
+    // Place 3 Grass tiles.
+    GridTestAccess::setTerrainAt(g, 1, 1, Grid::TileType::Grass);
+    GridTestAccess::setTerrainAt(g, 8, 2, Grid::TileType::Grass);
+    GridTestAccess::setTerrainAt(g, 5, 4, Grid::TileType::Grass);
+    const std::size_t foodBefore = g.foodAvailable();
+
+    // Place a pond.
+    (void)g.placeContinuousWater(12, 7);
+
+    // Those grass tiles should not be overwritten.
+    REQUIRE(g.tileAt(1,1) == Grid::TileType::Grass);
+    REQUIRE(g.tileAt(8,2) == Grid::TileType::Grass);
+    REQUIRE(g.tileAt(5,4) == Grid::TileType::Grass);
+    // The amount of food should be unchanged.
+    REQUIRE(g.foodAvailable() == foodBefore);
 }

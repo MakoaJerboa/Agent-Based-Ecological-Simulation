@@ -13,7 +13,7 @@ public:
     /// Terrain types stored per tile.
     enum class TileType { Ground, Grass, Water, Shrubbery };
 
-    /// Allows tests access to private helpers.
+    /// Allows tests access to private members.
     friend struct GridTestAccess;
 
     /// Construct a grid of size width × height.
@@ -63,6 +63,15 @@ public:
 
     /// History of edible grass count, recorded once per step.
     const std::vector<std::size_t>& foodHistory() const noexcept { return m_foodHistory; }
+
+    /// Place a continuous block of water tiles of up to <desiredTiles> in size.
+    /// Can only be placed in ground cells.
+    /// Spawns from a random ground seed and expands to neighbouring tiles.
+    /// Returns the number of water tiles successfully placed.
+    std::size_t placeContinuousWater(std::size_t desiredTiles, std::mt19937& rng);
+
+    /// Convenience overload using fixed seed for deterministic testing
+    std::size_t placeContinuousWater(std::size_t desiredTiles, unsigned rngSeed);
 
 private:
      struct Cell {

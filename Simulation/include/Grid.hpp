@@ -13,22 +13,20 @@ public:
     /// Terrain types stored per tile.
     enum class TileType { Ground, Grass, Water, Shrubbery };
 
+    /// Allows tests access to private helpers.
+    friend struct GridTestAccess;
+
     /// Construct a grid of size width × height.
     /// All tiles default to Ground. Throws if a dimension is zero or the grid would be too large.
-    Grid(std::size_t width, std::size_t height);
-
-    /// Convenience constructor that accepts signed integral types.
-    /// Validates that dimensions are positive before delegating to the core constructor.
-    template <class W, class H,
-              std::enable_if_t<std::is_integral_v<W> && std::is_integral_v<H> &&
-                               (std::is_signed_v<W> || std::is_signed_v<H>), int> = 0>
-    explicit Grid(W width, H height)
-        : Grid(checkAndCastDimension(width), checkAndCastDimension(height)) {}
+    explicit Grid(std::size_t width, std::size_t height);
 
     /// Grid width in cells.
     std::size_t width() const noexcept { return m_width; }
     /// Grid height in cells.
     std::size_t height() const noexcept { return m_height; }
+
+    /// Query the tile type at (x, y).
+    TileType tileAt(std::size_t x, std::size_t y) const;
 
     /// Randomly place the requested number of tiles of each type on Ground tiles.
     /// Throws an error if the counts won't fit.
@@ -43,17 +41,38 @@ public:
                                std::size_t shrubberyCount,
                                unsigned rngSeed = std::random_device{}());
 
-    /// Query the tile type at (x, y).
-    TileType tileAt(std::size_t x, std::size_t y) const;
+    /// Sets the number of steps eaten grass stays inactive before regrowing.
+    void setGrassRegrowTime(std::size_t steps) noexcept { m_grassRegrowTime = steps; }
+
+    /// Get the current regrow delay (number of steps).
+    std::size_t grassRegrowTime() const noexcept { return m_grassRegrowTime; }
+
+    /// Returns True if current cell is an edible/active Grass tile.
+    bool isGrassActive(std::size_t x, std::size_t y) const;
+
+    /// Consume grass at (x,y).
+    /// Returns true if grass was active and is now eaten.
+    bool eatGrassAt(std::size_t x, std::size_t y);
+
+    /// Advance one simulation step: decrease regrow timers on eaten grass tiles.
+    /// Appends the current amount of food to the food history to track changes over time.
+    void step();
 
     /// Number of currently active grass tiles (the amount of food).
     std::size_t foodAvailable() const noexcept { return m_activeGrass; }
 
+    /// History of edible grass count, recorded once per step.
+    const std::vector<std::size_t>& foodHistory() const noexcept { return m_foodHistory; }
+
 private:
-    struct Cell {
+     struct Cell {
         TileType type{TileType::Ground};
-        // Will determine if grass is active when regrowth is implemented
+
+        // Determines whether grass is edible.
         bool grassActive{false};
+
+        // Steps until this grass can regrow.
+        std::size_t regrowRemaining{0};
     };
 
     // Member variables to store internal states
@@ -63,7 +82,15 @@ private:
 
     /// Row-major storage of all cells.
     std::vector<Cell> m_cells;
+
+    /// Count of active/edible grass tiles
     std::size_t m_activeGrass{0};
+
+    /// Regrow delay for eaten grass (defaults to 1000)
+    std::size_t m_grassRegrowTime{1000};
+
+    /// Log of amount of food over time.
+    std::vector<std::size_t> m_foodHistory;
 
     /// Convert (x, y) to a row-major linear index.
     std::size_t index(std::size_t x, std::size_t y) const { return y * m_width + x; }

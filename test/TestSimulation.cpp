@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_all.hpp>
 #include <unordered_map>
+#include <random>
 
 using namespace Catch::Matchers;
 
@@ -96,4 +97,103 @@ TEST_CASE("initialiseRandomTiles produces deterministic layout with fixed seed",
     for (std::size_t y = 0; y < H; ++y)
         for (std::size_t x = 0; x < W; ++x)
             REQUIRE(a.tileAt(x, y) == b.tileAt(x, y));
+}
+
+// Test access struct for Grid
+// Allows test code to modify the grid's internal state directly.
+struct GridTestAccess {
+    static void setTerrainAt(Grid& g, std::size_t x, std::size_t y, Grid::TileType t) {
+        g.setCellType(g.index(x, y), t);
+    }
+};
+
+TEST_CASE("Grass can be eaten and regrows after the chosen delay", "[grid][grass]") {
+    // Creates a 4x4 grid with one grass tile
+    Grid g(4, 4);
+    GridTestAccess::setTerrainAt(g, 1, 2, Grid::TileType::Grass);
+
+    // Ensures the grass tile is active and food count is correct.
+    REQUIRE(g.foodAvailable() == 1);
+    REQUIRE(g.isGrassActive(1, 2));
+
+    // Sets the grass regrow time and eats the grass.
+    g.setGrassRegrowTime(3);
+    REQUIRE(g.eatGrassAt(1, 2));
+    // The grass should not be active
+    REQUIRE_FALSE(g.isGrassActive(1, 2));
+    REQUIRE(g.foodAvailable() == 0);
+
+    g.step(); REQUIRE(g.foodAvailable() == 0);
+    g.step(); REQUIRE(g.foodAvailable() == 0);
+    // Until it grows back
+    g.step(); REQUIRE(g.foodAvailable() == 1);
+    // The grass in that cell should be active again
+    REQUIRE(g.isGrassActive(1, 2));
+
+    // Check the food history exists, has the correct number of entries
+    // and is consistent with the foodAvailable() at the last step.
+    const auto& hist = g.foodHistory();
+    REQUIRE(hist.size() >= 3);
+    REQUIRE(hist.back() == g.foodAvailable());
+}
+
+TEST_CASE("eatGrassAt does nothing for non Grass and already eaten cells", "[grid][grass]") {
+    Grid g(3, 3);
+
+    // Should not eat grass at non grass cell.
+    REQUIRE_FALSE(g.eatGrassAt(0, 0));
+
+    // Place a grass tile and make sure it is active and edible.
+    GridTestAccess::setTerrainAt(g, 1, 1, Grid::TileType::Grass);
+    REQUIRE(g.foodAvailable() == 1);
+    REQUIRE(g.isGrassActive(1, 1));
+
+    // eatGrass should succeed for this tile.
+    REQUIRE(g.eatGrassAt(1, 1) == true);
+
+    // Should not be able to eat inactive/already eaten cell.
+    REQUIRE(g.eatGrassAt(1, 1) == false);
+    REQUIRE(g.foodAvailable() == 0);
+}
+
+TEST_CASE("isGrassActive throws std::out_of_range for out of bounds positions", "[grid][bounds]") {
+    Grid g(2, 3);
+
+    // In bounds queries should not throw any errors.
+    REQUIRE_NOTHROW(g.isGrassActive(0, 0));
+    REQUIRE_NOTHROW(g.isGrassActive(1, 2));
+
+    // Out of bounds queries should throw errors.
+    REQUIRE_THROWS_AS(g.isGrassActive(2, 0), std::out_of_range); // X out of bounds
+    REQUIRE_THROWS_AS(g.isGrassActive(0, 3), std::out_of_range); // Y out of bounds
+    REQUIRE_THROWS_AS(g.isGrassActive(2, 3), std::out_of_range); // Both out of bounds
+
+    // Large values should also be rejected.
+    REQUIRE_THROWS_AS(g.isGrassActive(std::numeric_limits<std::size_t>::max(), 0), std::out_of_range);
+    REQUIRE_THROWS_AS(g.isGrassActive(0, std::numeric_limits<std::size_t>::max()), std::out_of_range);
+}
+
+TEST_CASE("eatGrassAt throws std::out_of_range for out of bounds positions", "[grid][bounds]") {
+    Grid g(2, 2);
+
+    // Take note of the current amount of food.
+    const std::size_t food_before = g.foodAvailable();
+
+    // In bounds queries should not throw any errors.
+    REQUIRE_NOTHROW(g.eatGrassAt(0, 0));
+    REQUIRE(g.eatGrassAt(0, 0) == false);
+
+    // Out of bounds queries should throw errors.
+    REQUIRE_THROWS_AS(g.eatGrassAt(2, 0), std::out_of_range); // X out of bounds
+    REQUIRE_THROWS_AS(g.eatGrassAt(0, 2), std::out_of_range); // Y out of bounds
+    REQUIRE_THROWS_AS(g.eatGrassAt(2, 2), std::out_of_range); // Both out of bounds
+
+    // Large values should also be rejected.
+    REQUIRE_THROWS_AS(g.eatGrassAt(std::numeric_limits<std::size_t>::max(), 1), std::out_of_range);
+    REQUIRE_THROWS_AS(g.eatGrassAt(1, std::numeric_limits<std::size_t>::max()), std::out_of_range);
+
+    // The amount of food should not have changed
+    REQUIRE(g.foodAvailable() == food_before);
+    // The food history should be empty as it wasn't updated
+    REQUIRE(g.foodHistory().empty());
 }

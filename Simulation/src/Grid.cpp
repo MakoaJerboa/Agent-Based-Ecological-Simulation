@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <numeric>
 #include <limits>
+#include <stdexcept>
 
 /**
  * @brief Construct a grid with the given dimensions.
@@ -123,27 +124,112 @@ void Grid::placeRandom(TileType type, std::size_t count, std::mt19937& rng) {
 }
 
 /**
- * @brief Change a cell's type and keep the grass/food bookkeeping correct.
+ * @brief Change a cell's type and manage grass/food states.
  *
  * If active Grass is removed, decrement the food counter.
+ * And mark the cell as inactive.
  * If a cell is set to Grass, mark it active and increment the counter.
- * This is temporary until regrowing behaviour is fully implemented
+ * Non Grass tiles should never be considered active.
+ * Or increase the food counter.
  */
 void Grid::setCellType(std::size_t idx, TileType type) {
     Cell& cell = m_cells[idx];
 
-    // When active Grass is removed: update the food counter.
+    // When active Grass is removed: update the food counter and mark the cell as inactive.
     if (cell.type == TileType::Grass && cell.grassActive) {
         m_activeGrass -= 1;
         cell.grassActive = false;
+        cell.regrowRemaining = 0;
     }
 
     // Assign the new type.
     cell.type = type;
 
-    // When a Grass tile is placed it immediately becomes active.
+    // When a Grass tile is placed it is initially active.
     if (cell.type == TileType::Grass) {
         cell.grassActive = true;
+        cell.regrowRemaining = 0;
         m_activeGrass += 1;
+    } else {
+        // Non Grass tiles do not have grass states.
+        cell.grassActive = false;
+        cell.regrowRemaining = 0;
     }
+}
+
+/**
+ * @brief Check if the grass at (x,y) is currently edible.
+ *
+ * Returns true if the cell at (x,y) is a Grass tile and its grassActive flag is set.
+ * The tile type remains Grass even when inedible if eaten but not yet regrown.
+ *
+ * @param x Column index in [0, width()].
+ * @param y Row index in [0, height()].
+ * @return true if edible grass is present; false otherwise.
+ * @throws std::out_of_range if (x,y) is outside the grid.
+ */
+bool Grid::isGrassActive(std::size_t x, std::size_t y) const {
+    if (x >= m_width || y >= m_height) {
+        throw std::out_of_range("Grid::isGrassActive - index out of bounds");
+    }
+    const Cell& c = m_cells[index(x, y)];
+    return (c.type == TileType::Grass) && c.grassActive;
+}
+
+/**
+ * @brief Consume grass at (x,y), starting its regrow countdown.
+ *
+ * If the cell at (x,y) is active Grass, this marks it inedible (grassActive=false),
+ * sets regrowRemaining to grassRegrowTime(), and decrements the global
+ * food counter (m_activeGrass). If the cell is not active Grass, nothing happens.
+ *
+ * @param x Column index in [0, width()].
+ * @param y Row index in [0, height()].
+ * @return true if grass was eaten; false if the cell was not active Grass.
+ * @throws std::out_of_range if (x,y) is outside the grid.
+ * @throws std::logic_error if an internal invariant would underflow m_activeGrass.
+ * @post If true is returned: isGrassActive(x,y)==false and regrowRemaining>0.
+ */
+bool Grid::eatGrassAt(std::size_t x, std::size_t y) {
+    if (x >= m_width || y >= m_height) {
+        throw std::out_of_range("Grid::eatGrassAt - index out of bounds");
+    }
+    Cell& c = m_cells[index(x, y)];
+    if (c.type != TileType::Grass || !c.grassActive) return false;
+
+    // Eat the grass and make it behave like Ground until regrown
+    c.grassActive = false;
+    c.regrowRemaining = m_grassRegrowTime;
+    // Update available food counter and ensure it never goes negative
+    if (m_activeGrass == 0) [[unlikely]] {
+        // Defensive, shouldn't happen
+        throw std::logic_error("Grid invariant violated: decrementing m_activeGrass below zero");
+    }
+    --m_activeGrass;
+    return true;
+}
+
+/**
+ * @brief Advance the simulation by one timestep, advances grass state and logs food history.
+ *
+ * Decrements regrowRemaining on inedible Grass cells. When a timer reaches zero,
+ * the grass becomes edible again (grassActive=true) and m_activeGrass is incremented.
+ * Appends the current foodAvailable() to m_foodHistory.
+ *
+ * @post All positive regrow timers have been decremented by 1 (to a minimum of 0).
+ * @post m_foodHistory.back() == foodAvailable() after this step.
+ */
+void Grid::step() {
+    // Decrement timers: when they reach zero, grass regrows and becomes active
+    for (Cell& c : m_cells) {
+        if (c.type == TileType::Grass && !c.grassActive && c.regrowRemaining > 0) {
+            c.regrowRemaining -= 1;
+            if (c.regrowRemaining == 0) {
+                c.grassActive = true;
+                m_activeGrass += 1;
+            }
+        }
+    }
+    // Track food over time for later use
+    m_foodHistory.push_back(m_activeGrass);
 }

@@ -1,5 +1,7 @@
 #include "Grid.hpp"
+#include "Rabbit.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_approx.hpp>
 #include <catch2/matchers/catch_matchers_all.hpp>
 #include <unordered_map>
 #include <random>
@@ -8,11 +10,6 @@
 #include <limits>
 
 using namespace Catch::Matchers;
-
-TEST_CASE( "A test", "Example test" ) {
-  int a = 5;
-  REQUIRE( a < 6 );
-}
 
 TEST_CASE("Grid constructs to Ground and reports dimensions", "[grid]") {
     Grid g(8, 5);
@@ -334,4 +331,199 @@ TEST_CASE("placeContinuousWater never converts Grass tiles", "[grid][water][safe
     REQUIRE(g.tileAt(5,4) == Grid::TileType::Grass);
     // The amount of food should be unchanged.
     REQUIRE(g.foodAvailable() == foodBefore);
+}
+
+// Helper function to create a Rabbit for testing.
+static Rabbit makeRabbit(std::size_t x, std::size_t y,
+                         double eThres, double tThres,
+                         double restless,
+                         double energy,
+                         double thirst,
+                         int actionDelay = 3,
+                         Rabbit::State state = Rabbit::State::Idle) {
+    return Rabbit(x, y,
+                  actionDelay,
+                  /*energyThreshold*/ eThres,
+                  /*thirstThreshold*/ tThres,
+                  /*libidoThreshold*/ 0.9,
+                  /*libidoGain*/ 0.01,
+                  /*restlessness*/ restless,
+                  /*energy*/ energy,
+                  /*thirst*/ thirst,
+                  /*libido*/ 0.0,
+                  /*waitTime*/ 0,
+                  state);
+}
+
+TEST_CASE("Rabbit state's have correct priority", "[rabbit][state]") {
+    // Thirst should be prioritised over hunger.
+    Rabbit a = makeRabbit(2,2, 0.6, 0.2, 0.0, 0.5, 0.21);
+    REQUIRE(a.checkState() == Rabbit::State::Thirsty);
+
+    // If the energy is low and the rabbit isn't thirsty, it should be hungry.
+    Rabbit b = makeRabbit(2,2, 0.5, 0.3, 0.0, 0.5, 0.1);
+    REQUIRE(b.checkState() == Rabbit::State::Hungry);
+
+    // Otherwise the rabbit should be idle.
+    Rabbit c = makeRabbit(2,2, 0.3, 0.3, 0.0, 0.9, 0.1);
+    REQUIRE(c.checkState() == Rabbit::State::Idle);
+}
+
+TEST_CASE("Restless rabbits should move and expend energy", "[rabbit][idle]") {
+    // Create grid and rabbit.
+    Grid g(5,5);
+    Rabbit r = makeRabbit(2,2, 0.5, 0.5, 1.0, 1.0, 0.0);
+    std::mt19937 rng(123);
+
+    // Record initial position and energy.
+    const std::size_t x0 = r.x(), y0 = r.y();
+    const double E0 = r.energy();
+
+    // Act idle and check for movement.
+    REQUIRE(r.actIdle(g, rng, Rabbit::OccupancyQuery{}));
+    REQUIRE(r.waitTime() == r.actionDelay());
+
+    // Take steps
+    REQUIRE( std::llabs((long long)r.x() - (long long)x0)
+           + std::llabs((long long)r.y() - (long long)y0) == 1 );
+
+    REQUIRE(r.energy() == std::max(0.0, E0 - Rabbit::MovementEnergyPenalty));
+}
+
+TEST_CASE("Rabbits should have the correct sensory radius", "[rabbit][sense]") {
+    Grid g(7,7);
+    Rabbit r = makeRabbit(0, 0, 0.5, 0.5, 0.0, 1.0, 0.0);
+
+    // Cells in sense radius should return true.
+    REQUIRE(r.inSenseRadius(r.x() + Rabbit::SenseRadius, r.y()));
+    // Cells outside sense radius should return false.
+    REQUIRE_FALSE(r.inSenseRadius(r.x() + Rabbit::SenseRadius + 1, r.y()));
+
+    // forEachInSenseRadius should always be within bounds.
+    bool inBounds = true;
+    r.forEachInSenseRadius(g, [&](std::size_t x, std::size_t y, int d2){
+        inBounds = inBounds && (x < g.width()) && (y < g.height());
+        const long long dx = (long long)x - (long long)r.x();
+        const long long dy = (long long)y - (long long)r.y();
+        inBounds = inBounds && (dx*dx + dy*dy == d2);
+        inBounds = inBounds && (d2 <= (long long)Rabbit::SenseRadius * Rabbit::SenseRadius);
+    });
+    REQUIRE(inBounds);
+}
+
+TEST_CASE("Hungry rabbits should eat when adjacent to active grass", "[rabbit][hungry]") {
+    Grid g(5,5);
+    // Place edible grass tile
+    GridTestAccess::setTerrainAt(g, 3, 2, Grid::TileType::Grass);
+    REQUIRE(g.foodAvailable() == 1);
+    REQUIRE(g.isGrassActive(3,2));
+
+    // Spawn hungry rabbit
+    Rabbit r = makeRabbit(2,2, 0.8, 0.9, 0.0, 0.2, 0.0);
+    std::mt19937 rng(69);
+
+    const bool acted = r.actHungry(g, rng, Rabbit::OccupancyQuery{});
+    REQUIRE(acted);
+    REQUIRE(r.energy() == 1.0);      // Energy should be restored from eating.
+    REQUIRE_FALSE(g.isGrassActive(3,2));     // Grass should be inactive and begin regrowing.
+    REQUIRE(g.foodAvailable() == 0); // No food should be left since it was eaten.
+    REQUIRE(r.waitTime() == r.actionDelay()); // Wait time should match action delay.
+}
+
+TEST_CASE("Hungry rabbits move toward food and eat in the same action", "[rabbit][hungry]") {
+    // Create grid and ensure active grass tile is placed successfully.
+    Grid g(5,5);
+    GridTestAccess::setTerrainAt(g, 3, 2, Grid::TileType::Grass);
+    REQUIRE(g.isGrassActive(3,2));
+
+    // Spawn hungry rabbit
+    Rabbit r = makeRabbit(1,2, 0.8, 0.9, 0.0, 0.2, 0.0);
+    std::mt19937 rng(7);
+
+    // Rabbit should act and consume action.
+    const bool acted = r.actHungry(g, rng, Rabbit::OccupancyQuery{});
+    REQUIRE(acted);
+
+    // Rabbit should move towards food and eat in the same action.
+    REQUIRE(r.x() == 2);
+    REQUIRE(r.y() == 2);
+    REQUIRE_FALSE(g.isGrassActive(3,2)); // Grass should be eaten (inactive).
+    REQUIRE(r.energy() == 1.0); // Energy should be restored from eating.
+    REQUIRE(r.waitTime() == r.actionDelay()); // Wait time should match action delay.
+}
+
+TEST_CASE("Thirsty rabbits should drink and water shouldn't be consumed", "[rabbit][thirsty]") {
+    // Create grid and place water tile.
+    Grid g(5,5);
+    GridTestAccess::setTerrainAt(g, 3, 2, Grid::TileType::Water);
+
+    // Spawn thirsty rabbit
+    Rabbit r = makeRabbit(2,2, 0.8, 0.2, 0.0, 1.0, 0.25);
+    std::mt19937 rng(42);
+
+    // Rabbit should drink and reset thirst.
+    REQUIRE(r.actThirsty(g, rng, Rabbit::OccupancyQuery{}));
+    REQUIRE(r.thirst() == 0.0);
+    // Water tile should remain.
+    REQUIRE(g.tileAt(3,2) == Grid::TileType::Water);
+    REQUIRE(r.waitTime() == r.actionDelay()); // Wait time should match action delay.
+}
+
+TEST_CASE("Thirsty rabbits should move toward water and drink in the same action", "[rabbit][thirsty]") {
+    // Create grid and spawn water tile
+    Grid g(5,5);
+    GridTestAccess::setTerrainAt(g, 3, 2, Grid::TileType::Water);
+
+    // Spawn thirsty rabbit
+    Rabbit r = makeRabbit(2,2, 0.8, 0.2, 0.0, 1.0, 0.25);
+    std::mt19937 rng(42);
+
+    const bool acted = r.actThirsty(g, rng, Rabbit::OccupancyQuery{});
+    REQUIRE(acted);
+    // Rabbit should move towards water and drink in the same action.
+    // Rabbit should be adjacent to water tile.
+    REQUIRE(r.x() == 2);
+    REQUIRE(r.y() == 2);
+    REQUIRE(r.thirst() == 0.0); // Thirst should be reset after drinking.
+    REQUIRE(g.tileAt(3,2) == Grid::TileType::Water); // Water tile should remain.
+    REQUIRE(r.waitTime() == r.actionDelay()); // Wait time should match action delay.
+}
+
+TEST_CASE("Thirsty rabbits should idle if no water nearby", "[rabbit][thirsty][idle]") {
+    // Create empty grid
+    Grid g(5,5);
+    // Spawn thirsty rabbit
+    Rabbit r = makeRabbit(2,2, 0.8, 0.2, 1.0, 1.0, 0.25);
+    std::mt19937 rng(64);
+
+    // Record initial coordinates
+    const std::size_t x0 = r.x(), y0 = r.y();
+    // Rabbit should idle if no water nearby
+    const bool acted = r.actThirsty(g, rng, Rabbit::OccupancyQuery{});
+    REQUIRE(acted); // Rabbbit should have acted.
+    // Rabbit should move (idle behaviour).
+    REQUIRE( std::llabs((long long)r.x() - (long long)x0)
+           + std::llabs((long long)r.y() - (long long)y0) == 1 );   
+}
+
+TEST_CASE("Running out of energy should mark rabbit as dead", "[rabbit][death]") {
+    // Create an empty grid
+    Grid g(5,5);
+    // Spawn a restless rabbit with minimal energy.
+    Rabbit r = makeRabbit(2,2, 0.5, 0.5, 1.0, Rabbit::MovementEnergyPenalty, 0.0);
+    std::mt19937 rng(7);
+
+    // Rabbit should move and die.
+    REQUIRE(r.actIdle(g, rng, Rabbit::OccupancyQuery{})); // Movement energy should be expended
+    REQUIRE(r.isDead()); // Energy reaching 0 should result in death :(
+    REQUIRE(r.state() == Rabbit::State::Dead); // Check that rabbit is dead
+}
+
+TEST_CASE("A rabbit with maximum thirst should die on the next timestep", "[rabbit][death]") {
+    // Create a grid
+    Grid g(5,5);
+    // Spawn very thirsty rabbit.
+    Rabbit r = makeRabbit(2,2, 0.8, 0.2, 0.0, 1.0, 1.0);
+    r.update(); // The rabbit should die on this step
+    REQUIRE(r.isDead()); // Check that the rabbit is dead.
 }

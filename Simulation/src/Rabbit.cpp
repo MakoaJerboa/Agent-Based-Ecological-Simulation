@@ -1,5 +1,9 @@
 #include "Rabbit.hpp"
+#include "Grid.hpp"
 #include <algorithm>
+#include <array>
+#include <random>
+#include <functional>
 
 // Helpers to sanitise values.
 double Rabbit::clamp01(double v) {
@@ -23,8 +27,8 @@ Rabbit::Rabbit(std::size_t x,
                double energy,
                double thirst,
                double libido,
-               int    waitTime,
-               State  state)
+               int waitTime,
+               State state)
     : m_x(x), m_y(y),
       m_actionDelay(actionDelay < 0 ? 0 : actionDelay),
       m_waitTime(waitTime < 0 ? 0 : waitTime),
@@ -52,15 +56,323 @@ void Rabbit::update() {
         m_libido = clamp01(m_libido + m_libidoGain);
     }
 
+    // Check and mark dead if necessary.
+    checkAndMarkDead();
+
     // Wait for the specified time.
     if (m_waitTime > 0) --m_waitTime;
+}
+
+// Check if Rabbit is ready to act.
+bool Rabbit::readyToAct() const { return m_state != State::Dead && m_waitTime == 0; }
+void Rabbit::consumeAction() { m_waitTime = m_actionDelay; }
+
+// Idle behaviours
+bool Rabbit::validDestination(std::size_t nx, std::size_t ny, 
+    const Grid& grid, const OccupancyQuery& isOccupied) const {
+    if (nx >= grid.width() || ny >= grid.height()) return false; // OOB destinations are invalid
+    if (grid.tileAt(nx, ny) == Grid::TileType::Water) return false; // Water tiles are invalid
+    if (isOccupied && isOccupied(nx, ny)) return false; // Occupied cells are invalid
+    return true;
+}
+
+bool Rabbit::actIdle(const Grid& grid, std::mt19937& rng, const OccupancyQuery& isOccupied) {
+    if (!readyToAct()) return false;
+
+    // Decide whether to move this action
+    std::uniform_real_distribution<double> U(0.0, 1.0);
+    const bool wantsMove = (U(rng) < m_restlessness);
+
+    bool moved = false;
+    if (wantsMove) {
+        // Try to move in the 4 cardinal directions.
+        std::array<std::pair<int,int>,4> dirs{{ {+1,0},{-1,0},{0,+1},{0,-1} }};
+        std::shuffle(dirs.begin(), dirs.end(), rng);
+
+        // Try each direction until finding a valid move.
+        for (auto [dx, dy] : dirs) {
+            const std::size_t nx = static_cast<std::size_t>(static_cast<long long>(m_x) + dx);
+            const std::size_t ny = static_cast<std::size_t>(static_cast<long long>(m_y) + dy);
+            if (validDestination(nx, ny, grid, isOccupied)) {
+                // Move to the valid cell and lose energy.
+                m_x = nx; m_y = ny;
+                m_energy = clamp01(m_energy - MovementEnergyPenalty);
+                checkAndMarkDead();
+                moved = true;
+                break;
+            }
+        }
+        // If no moves are valid, stay in place.
+    }
+
+    // Take an action and return whether the rabbit moved.
+    consumeAction();
+    return moved;
+}
+
+// Convenience Overload for idle actions.
+bool Rabbit::actIdle(const Grid& grid, std::mt19937& rng) {
+    return actIdle(grid, rng, OccupancyQuery{});
+}
+
+// Checks if a cell is within the rabbit's sense radius.
+bool Rabbit::inSenseRadius(std::size_t tx, std::size_t ty) const {
+    const long long dx = static_cast<long long>(tx) - static_cast<long long>(m_x);
+    const long long dy = static_cast<long long>(ty) - static_cast<long long>(m_y);
+    const long long dist2 = dx*dx + dy*dy;
+    const long long r2 = static_cast<long long>(SenseRadius) * static_cast<long long>(SenseRadius);
+    return dist2 <= r2; // Returns true if cell in sense radius.
+}
+
+// Calls handler for each cell in sense radius.
+void Rabbit::forEachInSenseRadius(const Grid& grid, const CellHandler& visit) const {
+    // If handler is not valid, return early.
+    if (!visit) return;
+
+    // Reject zero values to avoid underflow when subtracting
+    if (grid.width() == 0 || grid.height() == 0) return;
+
+    // Calculate the bounds of the sense radius.
+    const std::size_t r = static_cast<std::size_t>(SenseRadius);
+
+    // Ensure search radius is in bounds.
+    const std::size_t x0 = (m_x > r) ? (m_x - r) : 0;
+    const std::size_t y0 = (m_y > r) ? (m_y - r) : 0;
+    const std::size_t x1 = std::min<std::size_t>(m_x + r, grid.width()  - 1);
+    const std::size_t y1 = std::min<std::size_t>(m_y + r, grid.height() - 1);
+
+    // Iterate over all cells in the sense radius.
+    for (std::size_t y = y0; y <= y1; ++y) {
+        for (std::size_t x = x0; x <= x1; ++x) {
+            // Calculate the distance
+            const long long dx = static_cast<long long>(x) - static_cast<long long>(m_x);
+            const long long dy = static_cast<long long>(y) - static_cast<long long>(m_y);
+
+            // Calculate the squared distance and compare to squared radius
+            const long long dist2 = dx*dx + dy*dy;
+            const long long r2 = static_cast<long long>(SenseRadius) * static_cast<long long>(SenseRadius);
+
+            // Check if cell is within sense radius
+            if (dist2 <= r2) {
+                // Call the handler with the cell coordinates and distance squared
+                visit(x, y, static_cast<int>(dist2));
+            }
+        }
+    }
+}
+
+// Checks the rabbit's state (hunger, energy etc.)
+Rabbit::State Rabbit::checkState() const {
+    if (m_state == State::Dead) return State::Dead;
+    if (m_thirst > m_thirstThreshold) return State::Thirsty;
+    if (m_energy <= m_energyThreshold) return State::Hungry;
+    return State::Idle;
+}
+
+// Checks if two cells are adjacent
+bool Rabbit::isAdjacent(std::size_t ax, std::size_t ay,
+                        std::size_t bx, std::size_t by) {
+    const long long dx = static_cast<long long>(ax) - static_cast<long long>(bx);
+    const long long dy = static_cast<long long>(ay) - static_cast<long long>(by);
+    return (std::llabs(dx) + std::llabs(dy)) == 1;
+}
+
+// Finds the nearest water tile.
+bool Rabbit::findNearestWater(const Grid& grid,
+                              std::size_t& outX, std::size_t& outY, int& outDist2) const {
+    bool found = false; // Return false if no water is found.
+    int best = std::numeric_limits<int>::max();
+    forEachInSenseRadius(grid, [&](std::size_t x, std::size_t y, int d2){
+        if (grid.tileAt(x,y) == Grid::TileType::Water) {
+            if (d2 < best) { best = d2; outX = x; outY = y; outDist2 = d2; found = true; }
+        }
+    });
+    return found;
+}
+
+// Finds the nearest edible grass tile.
+bool Rabbit::findNearestGrass(const Grid& grid,
+                              std::size_t& outX, std::size_t& outY, int& outDist2) const {
+    bool found = false; // Return false if no grass is found.
+    int best = std::numeric_limits<int>::max();
+    forEachInSenseRadius(grid, [&](std::size_t x, std::size_t y, int d2){
+        if (grid.tileAt(x,y) == Grid::TileType::Grass && grid.isGrassActive(x,y)) {
+            if (d2 < best) { best = d2; outX = x; outY = y; outDist2 = d2; found = true; }
+        }
+    });
+    return found;
+}
+
+// Thirsty behaviour
+bool Rabbit::actThirsty(const Grid& grid, std::mt19937& rng, const OccupancyQuery& isOccupied) {
+    if (!readyToAct()) return false;
+
+    bool moved = false;
+    bool drank = false;
+
+    // Look for nearest water within sense radius.
+    std::size_t wx = 0, wy = 0; int d2 = 0;
+    const bool hasWater = findNearestWater(grid, wx, wy, d2);
+
+    if (!hasWater) {
+        // If no water is in range, idle and return early.
+        return moved = actIdle(grid, rng, isOccupied);
+    }
+
+    // If adjacent to water then drink without moving.
+    if (isAdjacent(m_x, m_y, wx, wy)) {
+        m_thirst = 0.0; // Thirst should be reset from drinking.
+        drank = true; // Mark that the rabbit drank water.
+        consumeAction();
+        return true; // Action was taken so return true.
+    }
+
+    // If not adjacent to water, move to the closest water tile.
+    // Uses same logic as hunger path finding.
+    std::array<std::pair<int,int>,4> dirs{{ {+1,0},{-1,0},{0,+1},{0,-1} }};
+    std::sort(dirs.begin(), dirs.end(), [&](auto a, auto b){
+        const long long nxA = static_cast<long long>(m_x) + a.first;
+        const long long nyA = static_cast<long long>(m_y) + a.second;
+        const long long dxA = static_cast<long long>(wx) - nxA;
+        const long long dyA = static_cast<long long>(wy) - nyA;
+        const long long dist2A = dxA*dxA + dyA*dyA;
+
+        const long long nxB = static_cast<long long>(m_x) + b.first;
+        const long long nyB = static_cast<long long>(m_y) + b.second;
+        const long long dxB = static_cast<long long>(wx) - nxB;
+        const long long dyB = static_cast<long long>(wy) - nyB;
+        const long long dist2B = dxB*dxB + dyB*dyB;
+
+        return dist2A < dist2B;
+    });
+
+    // Move to valid positions the same as for hunger.
+    for (auto [dx, dy] : dirs) {
+        const std::size_t nx = static_cast<std::size_t>(static_cast<long long>(m_x) + dx);
+        const std::size_t ny = static_cast<std::size_t>(static_cast<long long>(m_y) + dy);
+        if (validDestination(nx, ny, grid, isOccupied)) { 
+            m_x = nx; m_y = ny;
+            m_energy = clamp01(m_energy - MovementEnergyPenalty);
+            moved = true;
+            break;
+        }
+    }
+
+    // If the move killed the rabbit, skip drinking
+    checkAndMarkDead();
+
+    // If moving places the rabbit adjacent to water, it may drink in the same action.
+    if (moved && !isDead() && isAdjacent(m_x, m_y, wx, wy)) {
+        m_thirst = 0.0;
+        drank = true; // Mark that the rabbit drank water.
+    }
+
+    consumeAction();
+    return moved || drank; // Return true if the rabbit moved or drank.
+}
+
+// Hungry behaviour
+bool Rabbit::actHungry(Grid& grid, std::mt19937& rng, const OccupancyQuery& isOccupied) {
+    if (!readyToAct()) return false;
+
+    // Look for nearest food within sense radius. 
+    std::size_t gx = 0, gy = 0; int d2 = 0;
+    const bool hasFood = findNearestGrass(grid, gx, gy, d2);
+
+    bool moved = false;
+    bool ate   = false;
+
+    if (!hasFood) {
+        // If no food in range then idle and return early.
+        moved = actIdle(grid, rng, isOccupied);
+        return moved;
+    }
+
+    // If adjacent to food then eat without moving.
+    if (isAdjacent(m_x, m_y, gx, gy)) {
+        // Ensure grass is active before eating
+        if (grid.isGrassActive(gx, gy)) {
+            // Consume grass (starts respawn) and restore energy to 100%
+            (void)grid.eatGrassAt(gx, gy);
+            m_energy = 1.0;
+            ate = true;
+        }
+        consumeAction();
+        return ate;
+    }
+    // If not adjacent to food, we need to move.
+    // Prioritise closest food source.
+    std::array<std::pair<int,int>,4> dirs{{ {+1,0},{-1,0},{0,+1},{0,-1} }};
+    std::sort(dirs.begin(), dirs.end(), [&](auto a, auto b){
+        // Calculate the squared distance for the first path.
+        const long long nxA = static_cast<long long>(m_x) + a.first;
+        const long long nyA = static_cast<long long>(m_y) + a.second;
+        const long long dxA = static_cast<long long>(gx) - nxA;
+        const long long dyA = static_cast<long long>(gy) - nyA;
+        const long long dist2A = dxA*dxA + dyA*dyA;
+
+        // Calculate the squared distance for the second path.
+        const long long nxB = static_cast<long long>(m_x) + b.first;
+        const long long nyB = static_cast<long long>(m_y) + b.second;
+        const long long dxB = static_cast<long long>(gx) - nxB;
+        const long long dyB = static_cast<long long>(gy) - nyB;
+        const long long dist2B = dxB*dxB + dyB*dyB;
+
+        // Compare distances
+        return dist2A < dist2B;
+    });
+
+    // Move towards the food.
+    for (auto [dx, dy] : dirs) {
+        const std::size_t nx = static_cast<std::size_t>(static_cast<long long>(m_x) + dx);
+        const std::size_t ny = static_cast<std::size_t>(static_cast<long long>(m_y) + dy);
+        // Ensure valid destination before moving.
+        if (validDestination(nx, ny, grid, isOccupied)) {
+            m_x = nx; m_y = ny;
+            m_energy = clamp01(m_energy - MovementEnergyPenalty); // Lose energy from moving.
+            checkAndMarkDead();
+            moved = true;
+            break;
+        }
+    }
+
+    // If moving places the rabbit adjacent to a food source, it may eat in the same action.
+    if (moved && isAdjacent(m_x, m_y, gx, gy) && grid.isGrassActive(gx, gy)) {
+        (void)grid.eatGrassAt(gx, gy);
+        m_energy = 1.0;
+        ate = true;
+    }
+
+    // If an action is taken, consume it.
+    consumeAction();
+    return moved || ate;
+}
+
+// Convenience overload which assumes no occupancy to consider.
+bool Rabbit::actHungry(Grid& grid, std::mt19937& rng) {
+    return actHungry(grid, rng, OccupancyQuery{});
+}
+
+// Convenience overload which assumes no occupancy to consider.
+bool Rabbit::actThirsty(const Grid& grid, std::mt19937& rng) {
+    return actThirsty(grid, rng, OccupancyQuery{});
+}
+
+// Helper to check if rabbit is dead.
+bool Rabbit::isDead() const { return m_state == State::Dead; }
+
+// Mark a rabbit as dead if it runs out of energy or thirst.
+void Rabbit::checkAndMarkDead() {
+    if (m_energy <= 0.0 || m_thirst >= 1.0) {
+        m_state = State::Dead;
+    }
 }
 
 // Getters
 std::size_t Rabbit::x() const { return m_x; }
 std::size_t Rabbit::y() const { return m_y; }
-int    Rabbit::actionDelay() const { return m_actionDelay; }
-int    Rabbit::waitTime() const { return m_waitTime; }
+int Rabbit::actionDelay() const { return m_actionDelay; }
+int Rabbit::waitTime() const { return m_waitTime; }
 double Rabbit::energy() const { return m_energy; }
 double Rabbit::thirst() const { return m_thirst; }
 double Rabbit::libido() const { return m_libido; }

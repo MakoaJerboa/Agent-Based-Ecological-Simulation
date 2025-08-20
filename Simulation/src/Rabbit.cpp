@@ -76,6 +76,13 @@ bool Rabbit::validDestination(std::size_t nx, std::size_t ny,
     return true;
 }
 
+/**
+ * @brief Perform the idle action for the rabbit.
+ * @param grid The grid the rabbit is on.
+ * @param rng The random number generator.
+ * @param isOccupied A query function to check if a cell is occupied.
+ * @return True if the rabbit moved, false otherwise.
+ **/
 bool Rabbit::actIdle(const Grid& grid, std::mt19937& rng, const OccupancyQuery& isOccupied) {
     if (!readyToAct()) return false;
 
@@ -124,7 +131,11 @@ bool Rabbit::inSenseRadius(std::size_t tx, std::size_t ty) const {
     return dist2 <= r2; // Returns true if cell in sense radius.
 }
 
-// Calls handler for each cell in sense radius.
+/**
+ * @brief Calls a handler for each cell in the rabbit's sense radius.
+ * @param grid The grid the rabbit is on.
+ * @param visit The handler to call for each cell.
+ **/
 void Rabbit::forEachInSenseRadius(const Grid& grid, const CellHandler& visit) const {
     // If handler is not valid, return early.
     if (!visit) return;
@@ -203,7 +214,12 @@ bool Rabbit::findNearestGrass(const Grid& grid,
     return found;
 }
 
-// Thirsty behaviour
+/**
+ * @brief Thirsty behaviour for the rabbit
+ * @param grid The grid the rabbit is on.
+ * @param rng Random number generator for any stochastic behaviour.
+ * @param isOccupied Query function to check if a cell is occupied.
+ */
 bool Rabbit::actThirsty(const Grid& grid, std::mt19937& rng, const OccupancyQuery& isOccupied) {
     if (!readyToAct()) return false;
 
@@ -271,7 +287,12 @@ bool Rabbit::actThirsty(const Grid& grid, std::mt19937& rng, const OccupancyQuer
     return moved || drank; // Return true if the rabbit moved or drank.
 }
 
-// Hungry behaviour
+/**
+ * @brief Hungry behaviour for the rabbit.
+ * @param grid The grid the rabbit is on.
+ * @param rng Random number generator for any stochastic behaviour.
+ * @param isOccupied Query function to check if a cell is occupied.
+ */
 bool Rabbit::actHungry(Grid& grid, std::mt19937& rng, const OccupancyQuery& isOccupied) {
     if (!readyToAct()) return false;
 

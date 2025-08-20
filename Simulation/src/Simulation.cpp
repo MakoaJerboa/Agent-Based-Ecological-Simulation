@@ -67,22 +67,6 @@ std::string Simulation::glyphFor(Grid::TileType t) const {
     throw std::logic_error("Unknown Grid::TileType in glyphFor()");
 }
 
-/*
-void Simulation::print(std::size_t currentStep, std::size_t totalSteps, std::ostream& os) const {
-    // \n is used for rows to avoid flicker.
-    // The output is flushed once at the end.
-    for (std::size_t y = 0; y < m_grid.height(); ++y) {
-        for (std::size_t x = 0; x < m_grid.width(); ++x) {
-            os << glyphFor(m_grid.tileAt(x, y));
-        }
-        os << '\n';
-    }
-    os << "Food: " << m_grid.foodAvailable()
-       << ", t = " << currentStep << "/" << totalSteps
-       << std::endl; // Flush output
-}
-*/
-
 void Simulation::print(std::size_t currentStep, std::size_t totalSteps, std::ostream& os) const {
     // \n used for rows to avoid flicker.
     for (std::size_t y = 0; y < m_grid.height(); ++y) {

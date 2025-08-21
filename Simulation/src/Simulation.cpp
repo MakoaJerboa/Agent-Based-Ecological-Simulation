@@ -13,11 +13,29 @@ namespace {
     constexpr const char* C_RABBIT = "\033[97m";   // Rabbit
 }
 
+/**
+ * @brief Constructor for the simulation class.
+ * @param grid The initial grid state.
+ * @param useColour Whether to use coloured output.
+ * @param outputInterval The interval at which to output the simulation state.
+ */
 Simulation::Simulation(Grid grid, bool useColour, std::size_t outputInterval)
     : m_grid(std::move(grid)), m_colour(useColour),
       m_outputInterval(outputInterval == 0 ? 1 : outputInterval),
       m_rng(std::random_device{}())
       {}
+
+/**
+ * @brief Deterministic constructor for testing.
+ * @param grid The initial grid state.
+ * @param useColour Whether to use coloured output.
+ * @param outputInterval The interval at which to output the simulation state.
+ * @param rngSeed The seed for the random number generator.
+ */
+Simulation::Simulation(Grid grid, bool useColour, std::size_t outputInterval, unsigned rngSeed)
+    : m_grid(std::move(grid)), m_colour(useColour),
+      m_outputInterval(outputInterval == 0 ? 1 : outputInterval),
+      m_rng(rngSeed) {}
 
 /**
  * @brief Run the simulation for 'totalSteps' timesteps.
@@ -111,13 +129,155 @@ bool Simulation::isOccupiedExcept(std::size_t x, std::size_t y, std::size_t exce
     return false;
 }
 
+/// Check if a rabbit is present at the given coordinates.
+std::optional<std::size_t>
+Simulation::rabbitIndexAt(std::size_t x, std::size_t y,
+                          std::optional<std::size_t> ignore) const {
+    for (std::size_t i = 0; i < m_rabbits.size(); ++i) {
+        if (ignore && *ignore == i) continue;
+        const auto& r = m_rabbits[i];
+        if (!r.isDead() && r.x() == x && r.y() == y) return i;
+    }
+    return std::nullopt;
+}
+
+/// Check if a cell is occupied by any rabbit.
+bool Simulation::isOccupied(std::size_t x, std::size_t y) const {
+    return rabbitIndexAt(x, y).has_value(); // Returns true if a rabbit is present.
+}
+
+/**
+ * @brief Attempt mating for a libidinous rabbit.
+ * @param i The index of the rabbit attempting to mate.
+ * @param newborns A vector to store any newborn rabbits produced.
+ */
+void Simulation::attemptMating(std::size_t i, std::vector<Rabbit>& newborns) {
+    Rabbit& self = m_rabbits[i];
+    if (!self.readyToAct()) return;
+
+    // Check if the rabbit is in a valid position to mate.
+    Rabbit::OccupancyQuery occExceptSelf = [&](std::size_t x, std::size_t y) {
+        return isOccupiedExcept(x, y, i);
+    };
+
+    // Find closest compatible mate
+    bool found = false;
+    std::size_t mx = 0, my = 0;
+    std::size_t mateIdx = std::numeric_limits<std::size_t>::max();
+    int bestD2 = std::numeric_limits<int>::max();
+
+    // Check entire sense radius for potential mates.
+    self.forEachInSenseRadius(m_grid, [&](std::size_t x, std::size_t y, int d2) {
+        if (d2 >= bestD2) return;
+        auto j = rabbitIndexAt(x, y, i);
+        if (!j) return;
+        const Rabbit& other = m_rabbits[*j];
+        // Compare mates and check for compatibility
+        if (other.isDead() || other.state() != Rabbit::State::Libidinous) return;
+        // If a better mate is found, update the best match.
+        found   = true;
+        bestD2  = d2;
+        mx      = x;  my = y;
+        mateIdx = *j;
+    });
+
+    if (!found) {
+        // If no options found, default to idle behaviour.
+        (void)self.actIdle(m_grid, m_rng, occExceptSelf);
+        return;
+    }
+
+    bool produced = false;
+
+    // If not adjacent yet, take a step towards the mate.
+    if (!Rabbit::isAdjacent(self.x(), self.y(), mx, my)) {
+        std::array<std::pair<int,int>,4> dirs{{ {+1,0},{-1,0},{0,+1},{0,-1} }};
+        std::sort(dirs.begin(), dirs.end(), [&](auto a, auto b){
+            const long long nxA = static_cast<long long>(self.x()) + a.first;
+            const long long nyA = static_cast<long long>(self.y()) + a.second;
+            const long long d2A = (static_cast<long long>(mx) - nxA) * (static_cast<long long>(mx) - nxA)
+                                + (static_cast<long long>(my) - nyA) * (static_cast<long long>(my) - nyA);
+
+            const long long nxB = static_cast<long long>(self.x()) + b.first;
+            const long long nyB = static_cast<long long>(self.y()) + b.second;
+            const long long d2B = (static_cast<long long>(mx) - nxB) * (static_cast<long long>(mx) - nxB)
+                                + (static_cast<long long>(my) - nyB) * (static_cast<long long>(my) - nyB);
+
+            return d2A < d2B;
+        });
+
+        for (auto [dx, dy] : dirs) {
+            if (self.tryStep(dx, dy, m_grid, occExceptSelf)) break;
+        }
+    }
+
+    // If we're now adjacent, attempt to produce offspring this action.
+    if (!self.isDead() && mateIdx != std::numeric_limits<std::size_t>::max()
+        && Rabbit::isAdjacent(self.x(), self.y(),
+                              m_rabbits[mateIdx].x(), m_rabbits[mateIdx].y()))
+        {
+        // Check if there is a valid spot to place the baby.
+        auto validBabyPosition = [&](std::size_t x, std::size_t y) -> bool {
+            if (x >= m_grid.width() || y >= m_grid.height()) return false;
+            const auto t = m_grid.tileAt(x, y);
+            if (t == Grid::TileType::Water) return false;
+            if (isOccupied(x, y)) return false;
+            return true;
+        };
+
+        // Collect valid birth tiles adjacent to either parent (no water, not occupied)
+        std::vector<std::pair<std::size_t,std::size_t>> candidates;
+        auto collectAdj = [&](const Rabbit& r){
+            constexpr std::pair<int,int> dirs[4]{{+1,0},{-1,0},{0,+1},{0,-1}};
+            for (auto [dx,dy] : dirs) {
+                long long nx = (long long)r.x() + dx, ny = (long long)r.y() + dy;
+                if (nx >= 0 && ny >= 0 && validBabyPosition((std::size_t)nx, (std::size_t)ny))
+                    candidates.emplace_back((std::size_t)nx, (std::size_t)ny);
+            }
+        };
+        collectAdj(self);
+        collectAdj(m_rabbits[mateIdx]);
+
+        // If found valid candidates, pick one
+        if (!candidates.empty()) {
+            // Pick random birth tile
+            std::uniform_int_distribution<std::size_t> pick(0, candidates.size()-1);
+            auto [bx, by] = candidates[pick(m_rng)];
+
+            // Create baby and add after loop
+            Rabbit baby = Rabbit::makeOffspring(self, m_rabbits[mateIdx], bx, by, m_rng);
+            newborns.push_back(baby);
+
+            // Parents should perform an action, reset libido and lose energy.
+            self.resetLibido();
+            self.setEnergy(self.energy() - 0.4);
+            if (self.energy() <= 0.0) self.setDead();
+            self.resetWaitTime();
+
+            // Reset partner's state
+            Rabbit& partner = m_rabbits[mateIdx];
+            if (!partner.isDead()) {
+                partner.resetLibido();
+                partner.setEnergy(partner.energy() - 0.4);
+                if (partner.energy() <= 0.0) partner.setDead();
+                partner.resetWaitTime();
+            }
+        }
+    }
+
+    // Rabbit's action should be consumed.
+    self.resetWaitTime();
+}
+
 /**
  * @brief Advance the state of all rabbits by one timestep.
  */
-
 void Simulation::stepRabbits() {
     // Updates each rabbits internal stats each step.
     for (auto& r : m_rabbits) r.update();
+
+    // Store newborn rabbits
+    std::vector<Rabbit> newborns;
 
     // Iterates through each rabbit
     for (std::size_t i = 0; i < m_rabbits.size(); ++i) {
@@ -145,15 +305,19 @@ void Simulation::stepRabbits() {
                 (void)r.actIdle(m_grid, m_rng, occ);
                 break;
             case Rabbit::State::Libidinous:
-                // Breeding will be added later so for now default to idle behaviour.
-                (void)r.actIdle(m_grid, m_rng, occ);
+                attemptMating(i, newborns);
                 break;
             case Rabbit::State::Dead:
                 break;
         }
     }
 
-    // Dead rabbits are removed at the end of thte step.
+    /// Add newborn rabbits to the simulation.
+    if (!newborns.empty()) {
+        m_rabbits.insert(m_rabbits.end(), newborns.begin(), newborns.end());
+    }
+
+    // Dead rabbits are removed at the end of the step.
     m_rabbits.erase(
         std::remove_if(m_rabbits.begin(), m_rabbits.end(),
                        [](const Rabbit& r){ return r.isDead(); }),

@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 #include <random>
-
+#include <optional>
 
 /// Contains the environment and animals (animals will be fully implemented later) 
 /// Runs the grid and prints it.
@@ -16,9 +16,24 @@ public:
     /// Construct by taking the pre-existing grid.
     explicit Simulation(Grid grid, bool useColour = true, std::size_t outputInterval = 1);
 
+    /// Deterministic constructor for testing.
+    explicit Simulation(Grid grid, bool useColour, std::size_t outputInterval, unsigned rngSeed);
+
     /// Run the simulation for 'totalSteps' timesteps.
     /// Prints the state every 'outputInterval' steps and on the final step.
     void run(std::size_t totalSteps, std::ostream& os);
+
+    /// Add and count rabbits
+    void addRabbit(const Rabbit& r) { m_rabbits.push_back(r); }
+    std::size_t rabbitCount() const noexcept;
+    const std::vector<Rabbit>& rabbits() const { return m_rabbits; }
+
+    // Calculate stats for inherited traits. 
+    struct TraitStats { double mean{0.0}; double stdev{0.0}; };
+    struct RabbitTraitSummary {
+        TraitStats actionDelay, libidoGain, thirstThreshold, energyThreshold, libidoThreshold, restlessness;
+    };
+    RabbitTraitSummary rabbitTraitSummary() const;
 
     /// Print the current grid and a readout of stats.
     void print(std::size_t currentStep, std::size_t totalSteps, std::ostream& os) const;
@@ -32,12 +47,9 @@ public:
     void setOutputInterval(std::size_t interval) { m_outputInterval = (interval == 0 ? 1 : interval); }
 
     // Animal management
-    void addRabbit(const Rabbit& r) { m_rabbits.push_back(r); } // Add a single rabbit
     template <class It>
     void addRabbits(It begin, It end) { m_rabbits.insert(m_rabbits.end(), begin, end); } // Add a range of rabbits
 
-    /// Get the current count of rabbits.
-    std::size_t rabbitCount() const noexcept;
     /// Get the history of rabbit counts.
     const std::vector<std::size_t>& rabbitHistory() const noexcept { return m_rabbitHistory; }
 
@@ -65,4 +77,10 @@ private:
 
     /// Random number generator for the simulation.
     std::mt19937 m_rng;
+
+    /// Helpers for searching and mating
+    std::optional<std::size_t> rabbitIndexAt(std::size_t x, std::size_t y,
+                                             std::optional<std::size_t> ignore = std::nullopt) const;
+    bool isOccupied(std::size_t x, std::size_t y) const;
+    void attemptMating(std::size_t i, std::vector<Rabbit>& newborns);
 };

@@ -69,6 +69,10 @@ public:
     // Convenience overload which assumes no occupancy to consider.
     bool actThirsty(const Grid& grid, std::mt19937& rng);
 
+    // Function for making rabbit offspring
+    static Rabbit makeOffspring(const Rabbit& a, const Rabbit& b,
+                                std::size_t x, std::size_t y, std::mt19937& rng);
+
     // Helpers to manage death.
     bool isDead() const; 
     void setDead(); 
@@ -88,24 +92,31 @@ public:
     double libidoGainPerStep() const;
     State  state() const;
 
-    // Setters and mutators to be used later.
+    // Setters and mutators
     void setLocation(std::size_t nx, std::size_t ny);
     void resetWaitTime();
     void setState(State s);
+    void setEnergy(double v);
+    void setLibido(double v);
+    void resetLibido(); 
 
-private:
-    // Helpers to sanitise values.
+    // Helper to sanitise values.
     static double clamp01(double v);
-    static double thruClamp01(double v);
 
-
-    // Helper to validate destination
-    bool validDestination(std::size_t nx, std::size_t ny,
-                          const Grid& grid, const OccupancyQuery& isOccupied) const;
+    // Helper function to try and take a step
+    bool tryStep(int dx, int dy, const Grid& grid, OccupancyQuery occ);
 
     // Helper to check if two cells are adjacent
     static bool isAdjacent(std::size_t ax, std::size_t ay,
                            std::size_t bx, std::size_t by);
+
+private:
+    // Helper to sanitise values.
+    static double thruClamp01(double v);
+
+    // Helper to validate destination
+    bool validDestination(std::size_t nx, std::size_t ny,
+                          const Grid& grid, const OccupancyQuery& isOccupied) const;
 
     // Helper to find nearest water source
     bool findNearestWater(const Grid& grid,
@@ -142,4 +153,9 @@ private:
 
     // Mark a rabbit as dead if it runs out of energy or thirst.
     void checkAndMarkDead();
+
+    // Sample a value from a Gaussian distribution and clamps it from 0-1
+    static double sampleGaussianClamped(double mean, double sd,
+                                        double lo = 0.0, double hi = 1.0,
+                                        std::mt19937* rng = nullptr);
 };

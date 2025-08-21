@@ -4,6 +4,7 @@
 #include <array>
 #include <random>
 #include <functional>
+#include <cmath>
 
 // Helpers to sanitise values.
 double Rabbit::clamp01(double v) {
@@ -177,6 +178,7 @@ Rabbit::State Rabbit::checkState() const {
     if (m_state == State::Dead) return State::Dead;
     if (m_thirst > m_thirstThreshold) return State::Thirsty;
     if (m_energy <= m_energyThreshold) return State::Hungry;
+    if (m_libido > m_libidoThreshold) return State::Libidinous;
     return State::Idle;
 }
 
@@ -389,6 +391,102 @@ void Rabbit::checkAndMarkDead() {
     }
 }
 
+/**
+ * @brief Sample a value from a Gaussian distribution and clamps it to a given range.
+ * @param mean The mean of the Gaussian distribution.
+ * @param sd The standard deviation of the Gaussian distribution.
+ * @param lo The lower bound of the clamping range.
+ * @param hi The upper bound of the clamping range.
+ * @param rng A pointer to a random number generator.
+ */
+double Rabbit::sampleGaussianClamped(double mean, double sd,
+                                    double lo, double hi,
+                                    std::mt19937* rng)
+{
+    if (!rng || sd <= 0.0) {
+        return std::min(hi, std::max(lo, mean));
+    }
+    std::normal_distribution<double> dist(mean, sd);
+    return std::min(hi, std::max(lo, dist(*rng)));
+}
+
+/**
+ * @brief Create a new Rabbit offspring from two parents.
+ * @param a The first parent rabbit.
+ * @param b The second parent rabbit.
+ * @param x The x-coordinate of the offspring.
+ * @param y The y-coordinate of the offspring.
+ * @param rng A reference to a random number generator.
+ * @return A new Rabbit object representing the offspring.
+ */
+Rabbit Rabbit::makeOffspring(const Rabbit& a, const Rabbit& b,
+                             std::size_t x, std::size_t y, std::mt19937& rng)
+{
+    // Means of parental parameters.
+    const double meanAD   = 0.5 * (static_cast<double>(a.actionDelay()) + static_cast<double>(b.actionDelay()));
+    const double meanLG   = 0.5 * (a.libidoGainPerStep() + b.libidoGainPerStep());
+    const double meanThT  = 0.5 * (a.thirstThreshold()   + b.thirstThreshold());
+    const double meanEnT  = 0.5 * (a.energyThreshold()   + b.energyThreshold());
+    const double meanLbT  = 0.5 * (a.libidoThreshold()   + b.libidoThreshold());
+    const double meanRest = 0.5 * (a.restlessness()      + b.restlessness());
+
+    // SDs are 20% of the mean and then clamped.
+    const double adSD   = std::max(0.0, 0.2 * meanAD);
+    const double lgSD   = std::max(0.0, 0.2 * meanLG);
+    const double thtSD  = std::max(0.0, 0.2 * meanThT);
+    const double entSD  = std::max(0.0, 0.2 * meanEnT);
+    const double lbtSD  = std::max(0.0, 0.2 * meanLbT);
+    const double rstSD  = std::max(0.0, 0.2 * meanRest);
+
+    // Sample child parameters and clamp them.
+    int    childAD   = static_cast<int>(std::lround(sampleGaussianClamped(meanAD, adSD, 1.0, 1000.0, &rng)));
+    double childLG   = sampleGaussianClamped(meanLG,   lgSD,  0.0, 1.0, &rng);
+    double childThT  = sampleGaussianClamped(meanThT,  thtSD, 0.0, 1.0, &rng);
+    double childEnT  = sampleGaussianClamped(meanEnT,  entSD, 0.0, 1.0, &rng);
+    double childLbT  = sampleGaussianClamped(meanLbT,  lbtSD, 0.0, 1.0, &rng);
+    double childRest = sampleGaussianClamped(meanRest, rstSD, 0.0, 1.0, &rng);
+
+    // Return offspring with sampled parameters.
+    return Rabbit(
+        x, y,
+        /*actionDelay*/ childAD,
+        /*energyThreshold*/ childEnT,
+        /*thirstThreshold*/ childThT,
+        /*libidoThreshold*/ childLbT,
+        /*libidoGainPerStep*/ childLG,
+        /*restlessness*/ childRest,
+        /*energy*/ 0.6,
+        /*thirst*/ 0.0,
+        /*libido*/ 0.0,
+        /*waitTime*/ 0,
+        /*state*/ State::Idle
+    );
+}
+
+/**
+ * @brief Attempt to step in a direction.
+ * @param dx The change in x-coordinate.
+ * @param dy The change in y-coordinate.
+ * @param grid The grid the rabbit is on.
+ * @param occ A query function to check occupancy.
+ * @return True if the step was successful, false otherwise.
+ */
+bool Rabbit::tryStep(int dx, int dy, const Grid& grid, OccupancyQuery occ) {
+    long long tx = static_cast<long long>(x()) + dx;
+    long long ty = static_cast<long long>(y()) + dy;
+    if (tx < 0 || ty < 0) return false;
+
+    std::size_t nx = static_cast<std::size_t>(tx);
+    std::size_t ny = static_cast<std::size_t>(ty);
+
+    if (!validDestination(nx, ny, grid, occ)) return false;
+
+    setLocation(nx, ny);
+    setEnergy(energy() - MovementEnergyPenalty);
+    if (energy() <= 0.0) setDead();
+    return true;
+}
+
 // Getters
 std::size_t Rabbit::x() const { return m_x; }
 std::size_t Rabbit::y() const { return m_y; }
@@ -409,3 +507,6 @@ void Rabbit::setLocation(std::size_t nx, std::size_t ny) { m_x = nx; m_y = ny; }
 void Rabbit::resetWaitTime() { m_waitTime = m_actionDelay; }
 void Rabbit::setState(State s) { m_state = s; }
 void Rabbit::setDead() { m_state = State::Dead; }
+void Rabbit::setEnergy(double v) { m_energy = clamp01(v); }
+void Rabbit::setLibido(double v) { m_libido = clamp01(v); }
+void Rabbit::resetLibido() { m_libido = 0.0; }

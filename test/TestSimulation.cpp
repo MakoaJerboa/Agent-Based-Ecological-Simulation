@@ -1,5 +1,6 @@
 #include "Grid.hpp"
 #include "Rabbit.hpp"
+#include "Simulation.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/matchers/catch_matchers_all.hpp>
@@ -8,6 +9,7 @@
 #include <queue>
 #include <algorithm>
 #include <limits>
+#include <sstream>
 
 using namespace Catch::Matchers;
 
@@ -526,4 +528,194 @@ TEST_CASE("A rabbit with maximum thirst should die on the next timestep", "[rabb
     Rabbit r = makeRabbit(2,2, 0.8, 0.2, 0.0, 1.0, 1.0);
     r.update(); // The rabbit should die on this step
     REQUIRE(r.isDead()); // Check that the rabbit is dead.
+}
+
+// Helper function to spawn libidinous rabbit
+static Rabbit makeLibidinousRabbit(std::size_t x, std::size_t y, double energy=1.0, double thirst=0.0) {
+    return Rabbit(x, y,
+                  /*actionDelay*/ 3,
+                  /*energyThreshold*/ 0.2,
+                  /*thirstThreshold*/ 0.8,
+                  /*libidoThreshold*/ 0.5,
+                  /*libidoGain*/ 0.05,
+                  /*restlessness*/ 0.0,
+                  /*energy*/ energy,
+                  /*thirst*/ thirst,
+                  /*libido*/ 1.0,
+                  /*waitTime*/ 0,
+                  /*state*/ Rabbit::State::Libidinous);
+}
+
+TEST_CASE("Adjacent libidinous rabbits should produce offspring and lose energy/libido", "[rabbit][breed]") {
+    Grid g(5,5);
+    Simulation sim(g, false, 1000, 69);
+
+    // Place two adjacent libidinous rabbits
+    Rabbit a = makeLibidinousRabbit(2,2, 1.0, 0.0);
+    Rabbit b = makeLibidinousRabbit(3,2, 1.0, 0.0);
+    sim.addRabbit(a);
+    sim.addRabbit(b);
+
+    std::ostringstream sink;
+    sim.run(1, sink); // Run one step to allow breeding
+
+    REQUIRE(sim.rabbitCount() == 3); // baby added
+
+    const auto& rabbits = sim.rabbits();
+    REQUIRE(rabbits.size() == 3);
+
+    // Parents should lose libido and energy
+    REQUIRE(rabbits[0].libido() == Catch::Approx(0.0));
+    REQUIRE(rabbits[1].libido() == Catch::Approx(0.0));
+    REQUIRE(rabbits[0].energy() == Catch::Approx(0.5995));
+    REQUIRE(rabbits[1].energy() == Catch::Approx(0.5995));
+
+    // Baby should have valid trait ranges
+    const Rabbit& baby = rabbits[2];
+    REQUIRE(baby.energy() == Catch::Approx(0.6));
+    REQUIRE(baby.thirst() == Catch::Approx(0.0));
+    REQUIRE(baby.actionDelay() >= 1);
+    REQUIRE(baby.restlessness() >= 0.0);
+    REQUIRE(baby.restlessness() <= 1.0);
+    REQUIRE(baby.libidoGainPerStep() >= 0.0);
+    REQUIRE(baby.libidoGainPerStep() <= 1.0);
+    REQUIRE(baby.energyThreshold() >= 0.0);
+    REQUIRE(baby.energyThreshold() <= 1.0);
+    REQUIRE(baby.thirstThreshold() >= 0.0);
+    REQUIRE(baby.thirstThreshold() <= 1.0);
+    REQUIRE(baby.libidoThreshold() >= 0.0);
+    REQUIRE(baby.libidoThreshold() <= 1.0);
+}
+
+TEST_CASE("Libidinous rabbits should not mate if no valid tile is available", "[rabbit][breed]") {
+    // Create a small grid.
+    Grid g(3,3);
+    // Fill grid with water tiles to forbid birth placement.
+    for (std::size_t y=0;y<3;++y)
+        for (std::size_t x=0;x<3;++x)
+            GridTestAccess::setTerrainAt(g, x, y, Grid::TileType::Water);
+    
+    // Place 2 ground tiles for parents.
+    GridTestAccess::setTerrainAt(g, 1,1, Grid::TileType::Ground);
+    GridTestAccess::setTerrainAt(g, 2,1, Grid::TileType::Ground);
+
+    // Spawn 2 libidinous rabbits.
+    Simulation sim(g, false, 1000, 7u);
+    sim.addRabbit(makeLibidinousRabbit(1,1));
+    sim.addRabbit(makeLibidinousRabbit(2,1));
+
+    // Run simulation for 1 step.
+    std::ostringstream sink;
+    sim.run(1, sink);
+
+    REQUIRE(sim.rabbitCount() == 2); // No offspring should be born.
+}
+
+TEST_CASE("Non adjacent libidinous rabbits should move towards each other to mate", "[rabbit][breed]") {
+    // Generate a grid with enough space to move and produce offspring.
+    Grid g(7, 3);
+
+    // Use seeded constructor for deterministic test.
+    Simulation sim(g, /*useColour*/false, /*outputInterval*/1000, /*seed*/69);
+
+    // Spawn 2 rabbits which can sense each other.
+    sim.addRabbit(makeLibidinousRabbit(1, 1));
+    sim.addRabbit(makeLibidinousRabbit(4, 1));
+
+    // There should be 2 non adjacent rabbits.
+    REQUIRE(sim.rabbitCount() == 2);
+    {
+        const auto& rabbits = sim.rabbits();
+        REQUIRE_FALSE(Rabbit::isAdjacent(rabbits[0].x(), rabbits[0].y(), rabbits[1].x(), rabbits[1].y()));
+    }
+
+    // Run 1 timestep.
+    std::ostringstream sink;
+    sim.run(1, sink);
+
+    // The baby should increase the population by 1.
+    REQUIRE(sim.rabbitCount() == 3);
+
+    const auto& rabbits = sim.rabbits();
+    const Rabbit& parentA = rabbits[0];
+    const Rabbit& parentB = rabbits[1];
+    const Rabbit& baby    = rabbits[2];
+
+    // Parents should now be adjacent.
+    REQUIRE(Rabbit::isAdjacent(parentA.x(), parentA.y(), parentB.x(), parentB.y()));
+
+    // Baby should be adjacent to one of the parents.
+    REQUIRE((
+        Rabbit::isAdjacent(baby.x(), baby.y(), parentA.x(), parentA.y()) ||
+        Rabbit::isAdjacent(baby.x(), baby.y(), parentB.x(), parentB.y())
+    ));
+
+    // Parents should lose libido.
+    REQUIRE(parentA.libido() == 0.0);
+    REQUIRE(parentB.libido() == 0.0);
+
+    // Parents should lose energy.
+    REQUIRE(parentA.energy() == 0.5975);
+    REQUIRE(parentB.energy() == 0.5975);
+
+    // Baby should have 0.6 energy.
+    REQUIRE(baby.energy() == 0.6);
+}
+
+TEST_CASE("Thirsty rabbits shouldn't attempt to mate", "[rabbit][breed][thirst]") {
+    Grid g(5,5);
+    // Place water tiles next to thirsty parents.
+    GridTestAccess::setTerrainAt(g, 2,1, Grid::TileType::Water);
+    GridTestAccess::setTerrainAt(g, 3,1, Grid::TileType::Water);
+
+    // Create seeded simulation for deterministic test.
+    Simulation sim(g, false, 1000, 7);
+
+    // Spawn adjacent, thirsty rabbits.
+    Rabbit a = Rabbit(2,2, /*actionDelay*/3, 0.2, 0.8, 0.5, 0.05, 0.0,
+                      /*energy*/1.0, /*thirst*/0.95, /*libido*/1.0, /*wait*/0, Rabbit::State::Libidinous);
+    Rabbit b = Rabbit(3,2, /*actionDelay*/3, 0.2, 0.8, 0.5, 0.05, 0.0,
+                      /*energy*/1.0, /*thirst*/0.95, /*libido*/1.0, /*wait*/0, Rabbit::State::Libidinous);
+
+    sim.addRabbit(a);
+    sim.addRabbit(b);
+
+    // Run simulation for 1 step.
+    std::ostringstream sink;
+    sim.run(1, sink);
+
+    // No baby should have spawned.
+    REQUIRE(sim.rabbitCount() == 2);
+}
+
+TEST_CASE("Rabbits outside sense radius should not attempt to mate", "[rabbit][breed][sense]") {
+    // Generate a grid with enough space to move and produce offspring.
+    Grid g(10,3);
+    Simulation sim(g, false, 1000, 123);
+
+    // Spawn 2 rabbits outside of each others' sense radius
+    // Restlessness is 0 to avoid idle wandering.
+    Rabbit a = Rabbit(1,1, 3, 0.2, 0.8, 0.5, 0.05, 0.0, 1.0, 0.0, 1.0, 0, Rabbit::State::Libidinous);
+    Rabbit b = Rabbit(5,1, 3, 0.2, 0.8, 0.5, 0.05, 0.0, 1.0, 0.0, 1.0, 0, Rabbit::State::Libidinous);
+    sim.addRabbit(a);
+    sim.addRabbit(b);
+
+    // Record initial rabbits statistics.
+    const auto initialRabbits = sim.rabbits();
+    REQUIRE(initialRabbits.size() == 2); // Should be 2 rabbits
+
+    // Run simulation for 1 step.
+    std::ostringstream sink;
+    sim.run(1, sink);
+
+    // No child should have spawned.
+    REQUIRE(sim.rabbitCount() == 2); // Should still have 2 rabbits
+
+    // Record new rabbit positions.
+    const auto& after = sim.rabbits();
+    // Rabbits should have the same position
+    REQUIRE(after[0].x() == initialRabbits[0].x());
+    REQUIRE(after[0].y() == initialRabbits[0].y());
+    REQUIRE(after[1].x() == initialRabbits[1].x());
+    REQUIRE(after[1].y() == initialRabbits[1].y());
 }

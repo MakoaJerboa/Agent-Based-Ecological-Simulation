@@ -12,10 +12,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_FLAGS "-g")
 
 # Uncomment out the follow lines if you want to use MatPlot++ library
-# find_package(Matplot++)
-# if(NOT Matplot++_FOUND)
-#     add_subdirectory(matplotplusplus)
-# endif()
+find_package(Matplot++)
+if(NOT Matplot++_FOUND)
+  add_subdirectory(matplotplusplus)
+endif()
 
 find_package(Catch2 3)
 if(NOT Catch2_FOUND)

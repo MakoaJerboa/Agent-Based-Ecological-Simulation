@@ -53,6 +53,9 @@ void Simulation::run(std::size_t totalSteps, std::ostream& os) {
         // Update rabbit states and actions.
         stepRabbits();
 
+        // Sample stats each timestep
+        if (m_stepCallback) m_stepCallback(t, *this);
+
         // Check if this step should be printed.
         const bool shouldPrint = (t % m_outputInterval == 0) || (t == totalSteps);
         if (shouldPrint) {
@@ -326,3 +329,7 @@ void Simulation::stepRabbits() {
     // Population history is updated
     m_rabbitHistory.push_back(rabbitCount());
 }
+
+/// @brief Set the step callback for the simulation.
+/// @param cb The callback to invoke on each simulation step.
+void Simulation::setStepCallback(StepCallback cb) { m_stepCallback = std::move(cb); }

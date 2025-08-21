@@ -8,6 +8,7 @@
 #include <vector>
 #include <random>
 #include <optional>
+#include <functional>
 
 /// Contains the environment and animals (animals will be fully implemented later) 
 /// Runs the grid and prints it.
@@ -53,6 +54,10 @@ public:
     /// Get the history of rabbit counts.
     const std::vector<std::size_t>& rabbitHistory() const noexcept { return m_rabbitHistory; }
 
+    /// Rabbit step callback.
+    using StepCallback = std::function<void(std::size_t , const Simulation&)>;
+    void setStepCallback(StepCallback cb);
+
 private:
     /// The grid being simulated.
     Grid m_grid;
@@ -83,4 +88,7 @@ private:
                                              std::optional<std::size_t> ignore = std::nullopt) const;
     bool isOccupied(std::size_t x, std::size_t y) const;
     void attemptMating(std::size_t i, std::vector<Rabbit>& newborns);
+
+    /// Step callback for each rabbit.
+    StepCallback m_stepCallback;
 };

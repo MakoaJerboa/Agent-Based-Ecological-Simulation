@@ -5,6 +5,7 @@
 #include <random>
 #include <functional>
 #include <cmath>
+#include <climits>
 
 // Helpers to sanitise values.
 double Rabbit::clamp01(double v) {
@@ -176,6 +177,8 @@ void Rabbit::forEachInSenseRadius(const Grid& grid, const CellHandler& visit) co
 // Checks the rabbit's state (hunger, energy etc.)
 Rabbit::State Rabbit::checkState() const {
     if (m_state == State::Dead) return State::Dead;
+    if (m_predatorNearby && !(m_thirst >= CriticalThirst || m_energy <= CriticalHunger))
+    return State::Scared;
     if (m_thirst > m_thirstThreshold) return State::Thirsty;
     if (m_energy <= m_energyThreshold) return State::Hungry;
     if (m_libido > m_libidoThreshold) return State::Libidinous;
@@ -233,8 +236,8 @@ bool Rabbit::actThirsty(const Grid& grid, std::mt19937& rng, const OccupancyQuer
     const bool hasWater = findNearestWater(grid, wx, wy, d2);
 
     if (!hasWater) {
-        // If no water is in range, idle and return early.
-        return moved = actIdle(grid, rng, isOccupied);
+        // If no water is in range, move randomly and return early.
+        return moved = stepRandomly(grid, rng, isOccupied);
     }
 
     // If adjacent to water then drink without moving.
@@ -307,7 +310,7 @@ bool Rabbit::actHungry(Grid& grid, std::mt19937& rng, const OccupancyQuery& isOc
 
     if (!hasFood) {
         // If no food in range then idle and return early.
-        moved = actIdle(grid, rng, isOccupied);
+        moved = stepRandomly(grid, rng, isOccupied);
         return moved;
     }
 
@@ -485,6 +488,149 @@ bool Rabbit::tryStep(int dx, int dy, const Grid& grid, OccupancyQuery occ) {
     setEnergy(energy() - MovementEnergyPenalty);
     if (energy() <= 0.0) setDead();
     return true;
+}
+
+// Helper to move randomly.
+bool Rabbit::stepRandomly(const Grid& grid, std::mt19937& rng, const OccupancyQuery& isOccupied) {
+    if (isDead() || m_waitTime != 0) return false;
+
+    std::array<std::pair<int,int>,4> dirs{{ {+1,0},{-1,0},{0,+1},{0,-1} }};
+    std::shuffle(dirs.begin(), dirs.end(), rng);
+
+    bool moved = false;
+    for (auto [dx, dy] : dirs) {
+        if (tryStep(dx, dy, grid, isOccupied)) { moved = true; break; }
+    }
+
+    // A turn will always be consumed.
+    checkAndMarkDead();
+    consumeAction();
+    return moved;
+}
+
+// Helper to check if the rabbit is in a bush.
+bool Rabbit::isInBush(const Grid& grid) const {
+    return grid.tileAt(m_x, m_y) == Grid::TileType::Shrubbery;
+}
+
+/***
+ * @brief Scared behaviour for the rabbit.
+ * @param grid The grid the rabbit is on.
+ * @param rng The random number generator.
+ * @param isOccupied A query function to check occupancy.
+ * @param nearestPredator A query function to find the nearest predator.
+ */
+bool Rabbit::actScared(const Grid& grid, std::mt19937& rng,
+                       const OccupancyQuery& isOccupied,
+                       const PredatorQuery& nearestPredator)
+{
+    if (!readyToAct()) return false;
+
+    // Ignore fear if critically thirsty or starving.
+    if (m_thirst >= CriticalThirst || m_energy <= CriticalHunger) {
+        consumeAction();
+        return false;
+    }
+
+    // If in a bush stay hidden.
+    if (isInBush(grid)) {
+        consumeAction();
+        return false;
+    }
+
+    // If not hidden move towards the nearest bush.
+    bool foundBush = false;
+    std::size_t bx = 0, by = 0;
+    int bestD2 = INT_MAX;
+
+    // Find the nearest unoccupied bush within the sense radius.
+    forEachInSenseRadius(grid, [&](std::size_t x, std::size_t y, int d2) {
+        if (d2 >= bestD2) return;
+        if (grid.tileAt(x, y) != Grid::TileType::Shrubbery) return;
+        if (isOccupied && isOccupied(x, y)) return; // If the bush is full skip it.
+        foundBush = true; bestD2 = d2; bx = x; by = y;
+    });
+
+    // Look for the best direction to move towards the bush.
+    auto stepToward = [&](std::size_t tx, std::size_t ty) -> bool {
+        std::array<std::pair<int,int>,4> dirs{{ {+1,0},{-1,0},{0,+1},{0,-1} }};
+        std::sort(dirs.begin(), dirs.end(), [&](auto a, auto b){
+            long long nxA = (long long)m_x + a.first, nyA = (long long)m_y + a.second;
+            long long dxA = (long long)tx - nxA,      dyA = (long long)ty - nyA;
+            long long d2A = dxA*dxA + dyA*dyA;
+            long long nxB = (long long)m_x + b.first, nyB = (long long)m_y + b.second;
+            long long dxB = (long long)tx - nxB,      dyB = (long long)ty - nyB;
+            long long d2B = dxB*dxB + dyB*dyB;
+            return d2A < d2B;
+        });
+        for (auto [dx,dy] : dirs) {
+            const std::size_t nx = (std::size_t)((long long)m_x + dx);
+            const std::size_t ny = (std::size_t)((long long)m_y + dy);
+            if (validDestination(nx, ny, grid, isOccupied)) {
+                m_x = nx; m_y = ny;
+                m_energy = clamp01(m_energy - MovementEnergyPenalty);
+                return true;
+            }
+        }
+        return false;
+    };
+
+    bool moved = false;
+
+
+    // Step towards the bush.
+    if (foundBush) {
+        moved = stepToward(bx, by);
+        consumeAction();
+        return moved;
+    }
+
+    // If no bush found, run (step) away from predator.
+    std::size_t px = 0, py = 0; int pd2 = 0;
+    if (nearestPredator && nearestPredator(m_x, m_y, px, py, pd2)) {
+        std::array<std::pair<int,int>,4> dirs{{ {+1,0},{-1,0},{0,+1},{0,-1} }};
+        // Sort distances from predator for each movement option.
+        std::sort(dirs.begin(), dirs.end(), [&](auto a, auto b){
+            long long nxA = (long long)m_x + a.first, nyA = (long long)m_y + a.second;
+            long long dxA = (long long)px - nxA,      dyA = (long long)py - nyA;
+            long long d2A = dxA*dxA + dyA*dyA;
+            long long nxB = (long long)m_x + b.first, nyB = (long long)m_y + b.second;
+            long long dxB = (long long)px - nxB,      dyB = (long long)py - nyB;
+            long long d2B = dxB*dxB + dyB*dyB;
+            return d2A > d2B; // Longest distance should be chosen.
+        });
+
+        // Try to step in the best direction found.
+        for (auto [dx,dy] : dirs) {
+            const std::size_t nx = (std::size_t)((long long)m_x + dx);
+            const std::size_t ny = (std::size_t)((long long)m_y + dy);
+            if (validDestination(nx, ny, grid, isOccupied)) {
+                m_x = nx; m_y = ny;
+                m_energy = clamp01(m_energy - MovementEnergyPenalty);
+                moved = true; break;
+            }
+        }
+        consumeAction(); // Consume action regardless of movement.
+        return moved;
+    }
+
+    // If no predator is seen default to idle behaviour.
+    // This should never happen but it's here for safety.
+    const bool acted = actIdle(grid, rng, isOccupied);
+    return acted;
+}
+
+/**
+ * @brief Update the rabbit's threat status based on nearby predators.
+ * @param nearestPredator A query function to find the nearest predator.
+ */
+void Rabbit::updateThreat(const PredatorQuery& nearestPredator) {
+    bool near = false;
+    if (nearestPredator) {
+        std::size_t px=0, py=0; int d2=0;
+        near = nearestPredator(m_x, m_y, px, py, d2); // True if a predator is in sense radius
+    }
+    m_predatorNearby = near;
 }
 
 // Getters

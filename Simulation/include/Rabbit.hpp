@@ -8,7 +8,7 @@ class Grid;
 
 class Rabbit {
 public:
-    enum class State { Idle, Hungry, Thirsty, Libidinous, Dead };
+    enum class State { Idle, Hungry, Thirsty, Libidinous, Dead, Scared };
 
     // Constant parameters
     static constexpr int SenseRadius = 3;
@@ -73,9 +73,25 @@ public:
     static Rabbit makeOffspring(const Rabbit& a, const Rabbit& b,
                                 std::size_t x, std::size_t y, std::mt19937& rng);
 
+    // Check where nearby predators inside sense radius are.
+    using PredatorQuery = std::function<
+        bool(std::size_t /*rx*/, std::size_t /*ry*/,
+             std::size_t& /*px*/, std::size_t& /*py*/, int& /*d2*/)>;
+
+    // Scared behaviour
+    bool actScared(const Grid& grid, std::mt19937& rng,
+                   const OccupancyQuery& isOccupied,
+                   const PredatorQuery& nearestPredator);
+
+    // Helper to check if the rabbit is in a bush.
+    bool isInBush(const Grid& grid) const;
+
     // Helpers to manage death.
     bool isDead() const; 
     void setDead(); 
+
+    // Check and update threats from nearby predators
+    void updateThreat(const PredatorQuery& nearestPredator);
     
     // Getters
     std::size_t x() const;
@@ -126,7 +142,10 @@ private:
     // Returns false if none.
     bool findNearestGrass(const Grid& grid,
                           std::size_t& outX, std::size_t& outY, int& outDist2) const;
-    
+
+    // Helper to move randomly
+    bool stepRandomly(const Grid& grid, std::mt19937& rng, const OccupancyQuery& isOccupied);
+
     // Location
     std::size_t m_x = 0, m_y = 0;
 
@@ -138,11 +157,16 @@ private:
     double m_energy = 1.0;
     double m_thirst = 0.0;
     double m_libido = 0.0;
+    bool m_predatorNearby = false;
 
     // Thresholds (per rabbit)
     double m_energyThreshold = 0.5;
     double m_thirstThreshold = 0.5;
     double m_libidoThreshold = 0.8;
+
+    // Critical thresholds
+    static constexpr double CriticalThirst = 0.98;
+    static constexpr double CriticalHunger = 0.02;
 
     // Per rabbit parameters
     double m_libidoGain   = 0.01;

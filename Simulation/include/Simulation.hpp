@@ -2,6 +2,8 @@
 
 #include "Grid.hpp"
 #include "Rabbit.hpp"
+#include "Fox.hpp"
+#include "Hawk.hpp"
 #include <cstddef>
 #include <iosfwd>
 #include <string>
@@ -10,10 +12,11 @@
 #include <optional>
 #include <functional>
 
-/// Contains the environment and animals (animals will be fully implemented later) 
 /// Runs the grid and prints it.
 class Simulation {
 public:
+    friend struct SimulationTestAccess;
+
     /// Construct by taking the pre-existing grid.
     explicit Simulation(Grid grid, bool useColour = true, std::size_t outputInterval = 1);
 
@@ -58,6 +61,19 @@ public:
     using StepCallback = std::function<void(std::size_t , const Simulation&)>;
     void setStepCallback(StepCallback cb);
 
+    /// Add and count foxes.
+    void addFox(const Fox& f) { m_foxes.push_back(f); }
+    std::size_t foxCount() const noexcept;
+
+    /// Find the nearest fox within rabbit's sense radius.
+    bool findNearestFox(std::size_t rx, std::size_t ry,
+                        std::size_t& fx, std::size_t& fy, int& bestD2) const;
+
+    /// Add and count hawks.
+    void addHawk(const Hawk& h) { m_hawks.push_back(h); }
+    std::size_t hawkCount() const noexcept;
+
+
 private:
     /// The grid being simulated.
     Grid m_grid;
@@ -91,4 +107,40 @@ private:
 
     /// Step callback for each rabbit.
     StepCallback m_stepCallback;
+
+    /// Advance the state of all foxes by one timestep.
+    void stepFoxes();
+
+    /// Advance the state of all hawks by one timestep.
+    void stepHawks();
+
+    /// Check if a cell is occupied by a rabbit.
+    bool isOccupiedByRabbit(std::size_t x, std::size_t y) const;
+
+    /// Check if a cell is occupied by a fox except itself.
+    bool isOccupiedByFox(std::size_t x, std::size_t y, std::optional<std::size_t> exceptIdx = std::nullopt) const;
+
+    /// Check if a cell is occupied by a hawk.
+    bool isOccupiedByHawk(std::size_t x, std::size_t y,
+                      std::optional<std::size_t> ignore = std::nullopt) const;
+
+    /// The list of foxes in the simulation.
+    std::vector<Fox> m_foxes;
+
+    /// The list of hawks in the simulation.
+    std::vector<Hawk> m_hawks;
+
+    // Finds nearest live rabbit within sense radius.
+    bool findNearestLiveRabbit(std::size_t px, std::size_t py, int r,
+                                std::size_t& rx, std::size_t& ry, int& bestD2) const;
+
+    // If a live rabbit is adjacent kill exactly 1.
+    bool eatOneAdjacentRabbit(std::size_t fx, std::size_t fy);
+
+    /// Make a HuntAPI structure.
+    Fox::HuntAPI makeFoxHuntAPI();
+
+    // Rabbits should fear both foxes and hawks
+    bool findNearestPredator(std::size_t rx, std::size_t ry,
+                             std::size_t& px, std::size_t& py, int& bestD2) const;
 };

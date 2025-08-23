@@ -34,7 +34,7 @@ struct Options {
     std::size_t poolSize = 120;      // Max size of continuous water bodies
     std::size_t totalTime = 1500;    // Number of timesteps to run
     std::size_t outputInterval = 100;// Interval between outputs
-    std::string outDir = "outputs/section_4";
+    std::string outDir = "../../outputs/section_4";
     bool help = false;
 };
 

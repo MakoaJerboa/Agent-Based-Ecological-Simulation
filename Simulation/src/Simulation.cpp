@@ -1,4 +1,5 @@
 #include "Simulation.hpp"
+
 #include <iostream>
 #include <ostream>
 #include <algorithm>
@@ -11,6 +12,50 @@ namespace {
     constexpr const char* C_SHRUB  = "\033[32m";   // Shrubbery
     constexpr const char* C_GRASS  = "\033[92m";   // Grass
     constexpr const char* C_RABBIT = "\033[97m";   // Rabbit
+    constexpr const char* C_FOX    = "\033[91m";   // Fox
+    constexpr const char* C_HAWK   = "\033[95m";   // Hawk
+}
+
+// Helper for eating one adjacent rabbit
+bool Simulation::eatOneAdjacentRabbit(std::size_t fx, std::size_t fy) {
+    for (auto& r : m_rabbits) {
+        if (r.isDead()) continue;
+        // Ignore hiddens rabbits.
+        if (m_grid.tileAt(r.x(), r.y()) == Grid::TileType::Shrubbery) continue;
+        if (Fox::isAdjacent(fx, fy, r.x(), r.y())) { 
+            r.setDead();
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * @brief Helper function to find nearest fox within rabbit's sense radius.
+ * @param rx The x position of the rabbit.
+ * @param ry The y position of the rabbit.
+ * @param fx The x position of the nearest fox.
+ * @param fy The y position of the nearest fox.
+ * @param bestD2 The squared distance to the nearest fox.
+ * @return True if a fox was found false if not.
+ */
+bool Simulation::findNearestFox(std::size_t rx, std::size_t ry,
+                                std::size_t& fx, std::size_t& fy, int& bestD2) const
+{
+    bool found = false;
+    const int r2 = Rabbit::SenseRadius * Rabbit::SenseRadius;
+    int best = r2 + 1;
+    std::size_t bx = 0, by = 0;
+
+    for (const auto& f : m_foxes) {
+        if (f.isDead()) continue;
+        long long dx = (long long)f.x() - (long long)rx;
+        long long dy = (long long)f.y() - (long long)ry;
+        long long d2 = dx*dx + dy*dy;
+        if (d2 <= r2 && d2 < best) { best = (int)d2; bx = f.x(); by = f.y(); found = true; }
+    }
+    if (found) { fx = bx; fy = by; bestD2 = best; }
+    return found;
 }
 
 /**
@@ -53,6 +98,12 @@ void Simulation::run(std::size_t totalSteps, std::ostream& os) {
         // Update rabbit states and actions.
         stepRabbits();
 
+        // Update fox states and actions.
+        stepFoxes();
+
+        // Update hawk states and actions.
+        stepHawks();
+
         // Sample stats each timestep
         if (m_stepCallback) m_stepCallback(t, *this);
 
@@ -92,6 +143,30 @@ void Simulation::print(std::size_t currentStep, std::size_t totalSteps, std::ost
     // \n used for rows to avoid flicker.
     for (std::size_t y = 0; y < m_grid.height(); ++y) {
         for (std::size_t x = 0; x < m_grid.width(); ++x) {
+
+            // Check if a hawk is present at the current position.
+            bool hawkHere = false;
+            for (const auto& h : m_hawks) {
+                if (!h.isDead() && h.x() == x && h.y() == y) { hawkHere = true; break; }
+            }
+
+            if (hawkHere) { // Draw a coloured hawk if present
+                if (!m_colour) os << "o>";
+                else           os << C_HAWK << "o>" << C_RESET;
+                continue;
+            }
+
+            // Check if a fox is present at the current position.
+            bool foxHere = false;
+            for (const auto& f : m_foxes) {
+                if (!f.isDead() && f.x() == x && f.y() == y) { foxHere = true; break; }
+            }
+            if (foxHere) { // Draw a coloured fox if present
+                if (!m_colour) os << "\\/";
+                else           os << C_FOX << "\\/" << C_RESET;
+                continue;
+            }
+
             // Check if a rabbit is present at the current position.
             bool rabbitHere = false;
             for (const auto& r : m_rabbits) {
@@ -106,13 +181,58 @@ void Simulation::print(std::size_t currentStep, std::size_t totalSteps, std::ost
             } else {
                 os << glyphFor(m_grid.tileAt(x, y)); // Otherwise draw terrain
             }
+            
         }
         os << '\n';
     }
     os << "Food: " << m_grid.foodAvailable()
        << ", Rabbits: " << rabbitCount()
+       << ", Foxes: " << foxCount()
+       << ", Hawks: " << hawkCount()
        << ", t = " << currentStep << "/" << totalSteps
        << std::endl; // Flush output
+}
+
+// Helper function to count the number of foxes.
+std::size_t Simulation::foxCount() const noexcept {
+    std::size_t n = 0;
+    for (const auto& f : m_foxes) if (!f.isDead()) ++n;
+    return n;
+}
+
+/// Helper function to count the number of hawks.
+std::size_t Simulation::hawkCount() const noexcept {
+    std::size_t n = 0;
+    for (const auto& h : m_hawks) if (!h.isDead()) ++n;
+    return n;
+}
+
+// Helper function to check if a cell is occupied by any rabbit.
+bool Simulation::isOccupiedByRabbit(std::size_t x, std::size_t y) const {
+    for (const auto& r : m_rabbits)
+        if (!r.isDead() && r.x() == x && r.y() == y) return true;
+    return false;
+}
+
+// Helper function to check if a cell is occupied by any fox except itself.
+bool Simulation::isOccupiedByFox(std::size_t x, std::size_t y, std::optional<std::size_t> exceptIdx) const {
+    for (std::size_t i = 0; i < m_foxes.size(); ++i) {
+        if (exceptIdx && *exceptIdx == i) continue;
+        const auto& f = m_foxes[i];
+        if (!f.isDead() && f.x() == x && f.y() == y) return true;
+    }
+    return false;
+}
+
+// Helper function to check if a cell is occupied by any hawk.
+bool Simulation::isOccupiedByHawk(std::size_t x, std::size_t y,
+                                  std::optional<std::size_t> ignore) const {
+    for (std::size_t k = 0; k < m_hawks.size(); ++k) {
+        if (ignore && *ignore == k) continue;
+        const auto& h = m_hawks[k];
+        if (!h.isDead() && h.x() == x && h.y() == y) return true;
+    }
+    return false;
 }
 
 // Helper function to count the number of rabbits.
@@ -287,10 +407,19 @@ void Simulation::stepRabbits() {
         Rabbit& r = m_rabbits[i];
         if (r.isDead()) continue; // Dead rabbits don't act
 
-        // Ensures rabbits cannot move into spaces occupied by other rabbits.
+        // Ensures rabbits cannot move into spaces occupied by other animals.
         Rabbit::OccupancyQuery occ = [&](std::size_t x, std::size_t y){
-            return isOccupiedExcept(x, y, i);
+            return isOccupiedExcept(x, y, i) || isOccupiedByFox(x, y) || isOccupiedByHawk(x, y);
         };
+
+        // Provide the predator query
+        Rabbit::PredatorQuery predQuery = [&](std::size_t rx, std::size_t ry,
+                                          std::size_t& px, std::size_t& py, int& d2){
+            return this->findNearestPredator(rx, ry, px, py, d2);
+        };
+
+        // Update threat status.
+        r.updateThreat(predQuery);
 
         // Selects and stores current state of the rabbit.
         Rabbit::State s = r.checkState();
@@ -298,6 +427,9 @@ void Simulation::stepRabbits() {
 
         // Choose action based on current state of rabbit.
         switch (s) {
+            case Rabbit::State::Scared:
+                (void)r.actScared(m_grid, m_rng, occ, predQuery);
+                break;
             case Rabbit::State::Thirsty:
                 (void)r.actThirsty(m_grid, m_rng, occ);
                 break;
@@ -328,6 +460,186 @@ void Simulation::stepRabbits() {
 
     // Population history is updated
     m_rabbitHistory.push_back(rabbitCount());
+}
+
+/**
+ * @brief Helper function to find nearest live rabbit.
+ * @param px The x position of the predator.
+ * @param py The y position of the predator.
+ * @param rx The x position of the nearest rabbit.
+ * @param ry The y position of the nearest rabbit.
+ * @param r The distance of the search radius.
+ * @param bestD2 The squared distance to the nearest rabbit.
+ * @return True if a rabbit was found false if not.
+ */
+bool Simulation::findNearestLiveRabbit(std::size_t px, std::size_t py, int r,
+                                       std::size_t& rx, std::size_t& ry, int& bestD2) const
+{
+    bool found = false;
+    const int r2 = r * r;
+    int best = r2 + 1;
+    std::size_t bx = 0, by = 0;
+
+    for (const auto& r : m_rabbits) {
+        if (r.isDead()) continue;
+        // Predators should not be able to sense hidden rabbits.
+        if (m_grid.tileAt(r.x(), r.y()) == Grid::TileType::Shrubbery) continue;
+
+        long long dx = (long long)r.x() - (long long)px;
+        long long dy = (long long)r.y() - (long long)py;
+        long long d2 = dx*dx + dy*dy;
+        if (d2 <= r2 && d2 < best) { best = (int)d2; bx = r.x(); by = r.y(); found = true; }
+    }
+    if (found) { rx = bx; ry = by; bestD2 = best; }
+    return found;
+}
+
+
+/**
+ * @brief Advance the state of all foxes by one timestep.
+ */
+void Simulation::stepFoxes() {
+    // Define hunt API for foxes
+    Fox::HuntAPI api{
+        [this](std::size_t fx, std::size_t fy,
+            std::size_t& rx, std::size_t& ry, int& d2) {
+            return this->findNearestLiveRabbit(fx, fy, Fox::SenseRadius, rx, ry, d2);
+        },
+        [this](std::size_t fx, std::size_t fy) {
+            return this->eatOneAdjacentRabbit(fx, fy);
+        }
+    };
+    // Updates each foxes internal stats each step.
+    for (auto& f : m_foxes) f.update();
+
+    // Iterates through each fox
+    for (std::size_t i = 0; i < m_foxes.size(); ++i) {
+        Fox& f = m_foxes[i];
+        if (f.isDead()) continue; // Dead foxes don't act
+
+        // Ensures foxes cannot move into spaces occupied by other animals.
+        Fox::OccupancyQuery occ = [&](std::size_t x, std::size_t y){
+            return isOccupiedByRabbit(x, y) || isOccupiedByFox(x, y, i) || isOccupiedByHawk(x, y);
+        };
+
+        // Selects and stores current state of the fox.
+        Fox::State s = f.checkState();
+        f.setState(s);
+
+        // Choose action based on current state of fox.
+        switch (s) {
+            case Fox::State::Thirsty:
+                (void)f.actThirsty(m_grid, m_rng, occ);
+                break;
+            case Fox::State::Hungry:
+                (void)f.actHungry(m_grid, m_rng, occ, api);
+                break;
+            case Fox::State::Idle:
+                (void)f.actIdle(m_grid, m_rng, occ);
+                break;
+            case Fox::State::Libidinous:
+                (void)f.actIdle(m_grid, m_rng, occ); // I'm not sure if I'm even supposed to add this so I'll just leave it for now?
+                break;
+            case Fox::State::Dead:
+                break;
+            }
+        }
+
+    // Dead foxes are removed at the end of the step.
+    m_foxes.erase(
+        std::remove_if(m_foxes.begin(), m_foxes.end(),
+                       [](const Fox& f){ return f.isDead(); }),
+        m_foxes.end());
+}
+
+/**
+ * @brief Advance the state of all hawks by one timestep.
+ */
+void Simulation::stepHawks() {
+    // Define hunt API for hawks
+    Hawk::HuntAPI api{
+        [this](std::size_t hx, std::size_t hy,
+            std::size_t& rx, std::size_t& ry, int& d2) {
+            return this->findNearestLiveRabbit(hx, hy, Hawk::SenseRadius, rx, ry, d2);
+        },
+        [this](std::size_t hx, std::size_t hy) {
+            return this->eatOneAdjacentRabbit(hx, hy);
+        }
+    };
+    // Updates each hawks internal stats each step.
+    for (auto& h : m_hawks) h.update();
+
+    // Iterates through each hawk
+    for (std::size_t i = 0; i < m_hawks.size(); ++i) {
+        Hawk& h = m_hawks[i];
+        if (h.isDead()) continue; // Dead hawks don't act
+
+
+        // Ensure hawks can't move into spaces occupied by other animals.
+        Hawk::OccupancyQuery occ = [&](std::size_t x, std::size_t y){
+            return isOccupiedByRabbit(x, y)
+                || isOccupiedByFox(x, y)
+                || isOccupiedByHawk(x, y, i);
+        };
+
+        // Selects and stores current state of the hawk.
+        Hawk::State s = h.checkState();
+        h.setState(s);
+
+        // Choose action based on current state of hawk.
+        switch (s) {
+            case Hawk::State::Thirsty:
+                (void)h.actThirsty(m_grid, m_rng, occ);
+                break;
+            case Hawk::State::Hungry:
+                (void)h.actHungry(m_grid, m_rng, occ, api);
+                break;
+            case Hawk::State::Idle:
+                (void)h.actIdle(m_grid, m_rng, occ);
+                break;
+            case Hawk::State::Libidinous:
+                (void)h.actIdle(m_grid, m_rng, occ); // I'm not sure if I'm even supposed to add this so I'll just leave it for now?
+                break;
+            case Hawk::State::Dead:
+                break;
+            }
+        }
+
+    // Dead hawks are removed at the end of the step.
+    m_hawks.erase(
+        std::remove_if(m_hawks.begin(), m_hawks.end(),
+                       [](const Hawk& h){ return h.isDead(); }),
+        m_hawks.end());
+}
+
+/**
+ * @brief Helper function to find nearest predator (fox or hawk) within rabbit's sense radius.
+ * @param rx The x position of the rabbit.
+ * @param ry The y position of the rabbit.
+ * @param px The x position of the nearest predator.
+ * @param py The y position of the nearest predator.
+ * @param bestD2 The squared distance to the nearest predator.
+ * @return True if a predator was found, false otherwise.
+ */
+bool Simulation::findNearestPredator(std::size_t rx, std::size_t ry,
+                                     std::size_t& px, std::size_t& py, int& bestD2) const {
+    const int r2 = Rabbit::SenseRadius * Rabbit::SenseRadius;
+    bool found = false;
+    int best = r2 + 1;
+    std::size_t bx = 0, by = 0;
+
+    auto consider = [&](std::size_t x, std::size_t y){
+        long long dx = (long long)x - (long long)rx;
+        long long dy = (long long)y - (long long)ry;
+        long long d2 = dx*dx + dy*dy;
+        if (d2 <= r2 && d2 < best) { best = (int)d2; bx = x; by = y; found = true; }
+    };
+
+    for (const auto& f : m_foxes)  if (!f.isDead()) consider(f.x(), f.y());
+    for (const auto& h : m_hawks)  if (!h.isDead()) consider(h.x(), h.y());
+
+    if (found) { px = bx; py = by; bestD2 = best; }
+    return found;
 }
 
 /// @brief Set the step callback for the simulation.

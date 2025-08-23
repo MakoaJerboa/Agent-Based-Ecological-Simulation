@@ -13,6 +13,21 @@
 
 using namespace Catch::Matchers;
 
+// Test access struct for Grid
+// Allows test code to modify the grid's internal state directly.
+struct GridTestAccess {
+    static void setTerrainAt(Grid& g, std::size_t x, std::size_t y, Grid::TileType t) {
+        g.setCellType(g.index(x, y), t);
+    }
+};
+
+// Test access struct for Simulation
+// Allows test code to place animals directly.
+struct SimulationTestAccess {
+    static void stepRabbits(Simulation& s) { s.stepRabbits(); }
+    static void stepFoxes(Simulation& s)   { s.stepFoxes(); }
+};
+
 TEST_CASE("Grid constructs to Ground and reports dimensions", "[grid]") {
     Grid g(8, 5);
     REQUIRE(g.width() == 8);
@@ -100,14 +115,6 @@ TEST_CASE("initialiseRandomTiles produces deterministic layout with fixed seed",
         for (std::size_t x = 0; x < W; ++x)
             REQUIRE(a.tileAt(x, y) == b.tileAt(x, y));
 }
-
-// Test access struct for Grid
-// Allows test code to modify the grid's internal state directly.
-struct GridTestAccess {
-    static void setTerrainAt(Grid& g, std::size_t x, std::size_t y, Grid::TileType t) {
-        g.setCellType(g.index(x, y), t);
-    }
-};
 
 TEST_CASE("Grass can be eaten and regrows after the chosen delay", "[grid][grass]") {
     // Creates a 4x4 grid with one grass tile
@@ -718,4 +725,106 @@ TEST_CASE("Rabbits outside sense radius should not attempt to mate", "[rabbit][b
     REQUIRE(after[0].y() == initialRabbits[0].y());
     REQUIRE(after[1].x() == initialRabbits[1].x());
     REQUIRE(after[1].y() == initialRabbits[1].y());
+}
+
+TEST_CASE("Rabbit hides in nearest bush and stays hidden while scared", "[rabbit][scared][bush]") {
+    // Create a grid and place a bush tile.
+    Grid grid(5, 5);
+    GridTestAccess::setTerrainAt(grid, 2, 2, Grid::TileType::Shrubbery);
+
+    // Run deterministic simulation.
+    Simulation sim(grid, /*useColour*/false, /*outputInterval*/1, /*seed*/69);
+
+    // Place a fox.
+    Fox fox(/*x*/4, /*y*/2,
+            /*actionDelay*/1,
+            /*energyThreshold*/0.5,
+            /*thirstThreshold*/0.8,
+            /*libidoThreshold*/1.0,
+            /*libidoGain*/0.0,
+            /*restlessness*/0.0,
+            /*energy*/0.2,  // Fox should be hungry
+            /*thirst*/0.0,
+            /*libido*/0.0,
+            /*waitTime*/0,
+            Fox::State::Idle);
+    sim.addFox(fox);
+
+    // Place a rabbit which can sense fox.
+    Rabbit r(/*x*/1, /*y*/2,
+                /*actionDelay*/1,
+                /*energyThr*/0.2, /*thirstThr*/0.8, /*libidoThr*/0.9,
+                /*libidoGain*/0.0, /*restlessness*/0.0,
+                /*energy*/1.0, /*thirst*/0.0, /*libido*/0.0,
+                /*waitTime*/0,
+                Rabbit::State::Idle);
+    sim.addRabbit(r);
+
+    // Advancing the rabbit's state should cause it to become scared.
+    SimulationTestAccess::stepRabbits(sim);
+    const auto& R = sim.rabbits().front();
+    REQUIRE(R.state() == Rabbit::State::Scared);
+
+    // There should be 1 rabbit.
+    REQUIRE(sim.rabbits().size() == 1);
+
+    // Rabbit should have hidden in the bush at (2,2).
+    REQUIRE(R.x() == 2);
+    REQUIRE(R.y() == 2);
+
+    // Advance the rabbit again.
+    SimulationTestAccess::stepRabbits(sim);
+
+    // Rabbit should still be there (still 1).
+    REQUIRE(sim.rabbits().size() == 1);
+
+    // Rabbit should still be scared in the same spot/bush.
+    REQUIRE(R.state() == Rabbit::State::Scared);
+    REQUIRE(R.x() == 2);
+    REQUIRE(R.y() == 2);
+    REQUIRE(sim.grid().tileAt(2, 2) == Grid::TileType::Shrubbery);
+}
+
+TEST_CASE("Foxes cannot hunt/eat rabbits in bushes", "[fox][hunt][bush]") {
+    // Create a grid and place a bush.
+    Grid grid(3, 3);
+    GridTestAccess::setTerrainAt(grid, 1, 1, Grid::TileType::Shrubbery);
+
+    // Create a seeded simulation for deterministic test.
+    Simulation sim(grid, /*useColour*/false, /*outputInterval*/1, /*Seed*/7);
+
+    // Place a rabbit in the bush.
+    Rabbit r(/*x*/1, /*y*/1,
+             /*actionDelay*/1,
+             /*energyThr*/0.2, /*thirstThr*/0.8, /*libidoThr*/0.9,
+             /*libidoGain*/0.0, /*restlessness*/0.0,
+             /*energy*/1.0, /*thirst*/0.0, /*libido*/0.0,
+             /*waitTime*/0,
+             Rabbit::State::Idle);
+    sim.addRabbit(r);
+
+    // Place a hungry fox adjacent to the rabbit.
+    Fox f(/*x*/1, /*y*/2,
+          /*actionDelay*/1,
+          /*energyThreshold*/0.9,
+          /*thirstThreshold*/0.99,
+          /*libidoThreshold*/1.0,
+          /*libidoGain*/0.0,
+          /*restlessness*/0.0,
+          /*energy*/0.1,
+          /*thirst*/0.0,
+          /*libido*/0.0,
+          /*waitTime*/0,
+          Fox::State::Idle);
+    sim.addFox(f);
+
+    // Advance both animals
+    SimulationTestAccess::stepRabbits(sim);
+    SimulationTestAccess::stepFoxes(sim);
+
+    // The rabbit should still be alive in the bush
+    REQUIRE(sim.rabbits().size() == 1);
+    const auto& R = sim.rabbits().front();
+    REQUIRE_FALSE(R.isDead());
+    REQUIRE(sim.grid().tileAt(R.x(), R.y()) == Grid::TileType::Shrubbery);
 }

@@ -64,6 +64,7 @@ public:
     /// Add and count foxes.
     void addFox(const Fox& f) { m_foxes.push_back(f); }
     std::size_t foxCount() const noexcept;
+    const std::vector<Fox>& foxes() const { return m_foxes; }
 
     /// Find the nearest fox within rabbit's sense radius.
     bool findNearestFox(std::size_t rx, std::size_t ry,
@@ -72,6 +73,7 @@ public:
     /// Add and count hawks.
     void addHawk(const Hawk& h) { m_hawks.push_back(h); }
     std::size_t hawkCount() const noexcept;
+    const std::vector<Hawk>& hawks() const { return m_hawks; }
 
 
 private:

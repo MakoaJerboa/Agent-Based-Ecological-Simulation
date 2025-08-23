@@ -32,10 +32,8 @@ public:
     static constexpr double MetabolicEnergyLoss    = 0.0005;
 
     // Helpers
-    static inline double clamp01(double v) {
-        if (v < 0.0) return 0.0; if (v > 1.0) return 1.0; return v;
-    }
-    static inline double thruClamp01(double v) { return (v < 0.0 || v > 1.0) ? clamp01(v) : v; }
+    static double clamp01(double v);
+    static double thruClamp01(double v);
     static bool isAdjacent(std::size_t ax, std::size_t ay, std::size_t bx, std::size_t by);
 
     // Construct hawk using its properties

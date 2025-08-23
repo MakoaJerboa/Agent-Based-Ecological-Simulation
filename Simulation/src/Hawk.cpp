@@ -133,7 +133,8 @@ bool Hawk::actIdle(const Grid& grid, std::mt19937& rng, const OccupancyQuery& is
         std::shuffle(dirs.begin(), dirs.end(), rng);
         for (auto [dx, dy] : dirs) {
             if (tryStep(dx,dy,grid,isOccupied)) { consumeAction(); return true; }
-    }
+        }
+                    }
         return stepRandomly(grid, rng, isOccupied);
 
     // If not moving then perch.
@@ -181,7 +182,6 @@ bool Hawk::actIdle(const Grid& grid, std::mt19937& rng, const OccupancyQuery& is
     });
     for (auto [dx,dy] : dirs) if (tryStep(dx,dy,grid,isOccupied)) { consumeAction(); return true; }
     return false;
-}
 }
 
 // Search helpers

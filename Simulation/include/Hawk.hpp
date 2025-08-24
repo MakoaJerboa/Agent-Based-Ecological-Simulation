@@ -65,6 +65,7 @@ public:
 
     // Check current state
     State checkState() const;
+    bool readyToAct() const; // Hawk is ready to act if not dead and wait time is 0.
 
     // Getters
     std::size_t x() const; std::size_t y() const;
@@ -73,6 +74,7 @@ public:
     double energyThreshold() const; double thirstThreshold() const; double libidoThreshold() const;
     double restlessness() const; double libidoGainPerStep() const;
     State state() const; bool isDead() const;
+    void forEachInSenseRadius(const Grid& grid, const CellHandler& f) const;
 
     // Setters and mutators
     void setLocation(std::size_t nx, std::size_t ny);
@@ -82,6 +84,18 @@ public:
     void setEnergy(double v);
     void setLibido(double v);
     void resetLibido();
+
+    // Create a new hawk offspring
+    static Hawk makeOffspring(const Hawk& a, const Hawk& b,
+                            std::size_t x, std::size_t y, std::mt19937& rng);
+
+    // Hawk is ready to act if not dead and wait time is 0.
+    bool readyToAct() const { return !isDead() && waitTime() == 0; }
+
+    // Gaussian sample and clamp helper
+    static double sampleGaussianClamped(double mean, double sd,
+                                        double lo = 0.0, double hi = 1.0,
+                                        std::mt19937* rng = nullptr);
 
 private:
     // Hawk properties
@@ -102,7 +116,6 @@ private:
     // Helpers
     void consumeAction();
     void checkAndMarkDead();
-    void forEachInSenseRadius(const Grid& grid, const CellHandler& f) const;
     bool findNearestWater(const Grid& grid,
                           std::size_t& outX, std::size_t& outY, int& outDist2) const;
     bool stepRandomly(const Grid& grid, std::mt19937& rng, const OccupancyQuery& isOccupied);

@@ -3,6 +3,7 @@
 #include <iostream>
 #include <ostream>
 #include <algorithm>
+#include <cmath>
 
 namespace {
     // ANSI codes for coloured output.
@@ -264,6 +265,30 @@ Simulation::rabbitIndexAt(std::size_t x, std::size_t y,
     return std::nullopt;
 }
 
+/// Check if a fox is present at the given coordinates.
+std::optional<std::size_t>
+Simulation::foxIndexAt(std::size_t x, std::size_t y,
+                       std::optional<std::size_t> ignore) const {
+    for (std::size_t i = 0; i < m_foxes.size(); ++i) {
+        if (ignore && *ignore == i) continue;
+        const auto& r = m_foxes[i];
+        if (!r.isDead() && r.x() == x && r.y() == y) return i;
+    }
+    return std::nullopt;
+}
+
+/// Check if a hawk is present at the given coordinates.
+std::optional<std::size_t>
+Simulation::hawkIndexAt(std::size_t x, std::size_t y,
+                       std::optional<std::size_t> ignore) const {
+    for (std::size_t i = 0; i < m_hawks.size(); ++i) {
+        if (ignore && *ignore == i) continue;
+        const auto& r = m_hawks[i];
+        if (!r.isDead() && r.x() == x && r.y() == y) return i;
+    }
+    return std::nullopt;
+}
+
 /// Check if a cell is occupied by any rabbit.
 bool Simulation::isOccupied(std::size_t x, std::size_t y) const {
     return rabbitIndexAt(x, y).has_value(); // Returns true if a rabbit is present.
@@ -334,7 +359,7 @@ void Simulation::attemptMating(std::size_t i, std::vector<Rabbit>& newborns) {
         }
     }
 
-    // If we're now adjacent, attempt to produce offspring this action.
+    // If now adjacent, attempt to produce offspring this action.
     if (!self.isDead() && mateIdx != std::numeric_limits<std::size_t>::max()
         && Rabbit::isAdjacent(self.x(), self.y(),
                               m_rabbits[mateIdx].x(), m_rabbits[mateIdx].y()))
@@ -390,6 +415,203 @@ void Simulation::attemptMating(std::size_t i, std::vector<Rabbit>& newborns) {
 
     // Rabbit's action should be consumed.
     self.resetWaitTime();
+}
+
+/**
+ * @brief Attempt mating for a libidinous fox.
+ * @param i The index of the fox attempting to mate.
+ * @param newborns A vector to store any newborn foxes produced.
+ */
+void Simulation::attemptMatingFox(std::size_t i, std::vector<Fox>& newborns) {
+    Fox& self = m_foxes[i];
+    if (!self.readyToAct()) return;
+
+    // Occupancy excluding fox and avoid rabbits and hawks.
+    Fox::OccupancyQuery occExceptSelf = [&](std::size_t x, std::size_t y) {
+        return isOccupiedByRabbit(x, y) || isOccupiedByFox(x, y, i) || isOccupiedByHawk(x, y);
+    };
+
+    // Find closest compatible mate
+    bool found = false;
+    std::size_t mx = 0, my = 0;
+    std::size_t mateIdx = std::numeric_limits<std::size_t>::max();
+    int bestD2 = std::numeric_limits<int>::max();
+
+    self.forEachInSenseRadius(m_grid, [&](std::size_t x, std::size_t y, int d2) {
+        if (d2 >= bestD2) return;
+        auto j = foxIndexAt(x, y, i);
+        if (!j) return;
+        const Fox& other = m_foxes[*j];
+        if (other.isDead() || other.state() != Fox::State::Libidinous) return;
+        found = true; bestD2 = d2; mx = x; my = y; mateIdx = *j;
+    });
+
+    if (!found) { (void)self.actIdle(m_grid, m_rng, occExceptSelf); return; }
+
+    // Step toward mate if not adjacent
+    if (!Fox::isAdjacent(self.x(), self.y(), mx, my)) {
+        std::array<std::pair<int,int>,4> dirs{{ {+1,0},{-1,0},{0,+1},{0,-1} }};
+        std::sort(dirs.begin(), dirs.end(), [&](auto a, auto b){
+            const long long nxA = (long long)self.x() + a.first;
+            const long long nyA = (long long)self.y() + a.second;
+            const long long d2A = ((long long)mx - nxA)*((long long)mx - nxA)
+                                + ((long long)my - nyA)*((long long)my - nyA);
+            const long long nxB = (long long)self.x() + b.first;
+            const long long nyB = (long long)self.y() + b.second;
+            const long long d2B = ((long long)mx - nxB)*((long long)mx - nxB)
+                                + ((long long)my - nyB)*((long long)my - nyB);
+            return d2A < d2B;
+        });
+        for (auto [dx, dy] : dirs) {
+            if (self.tryStep(dx, dy, m_grid, occExceptSelf)) break;
+        }
+    }
+
+    // If adjacent now, try to produce offspring
+    if (!self.isDead() && mateIdx != std::numeric_limits<std::size_t>::max()
+        && Fox::isAdjacent(self.x(), self.y(), m_foxes[mateIdx].x(), m_foxes[mateIdx].y())) {
+
+        auto validBabyPosition = [&](std::size_t x, std::size_t y) -> bool {
+            if (x >= m_grid.width() || y >= m_grid.height()) return false;
+            const auto t = m_grid.tileAt(x, y);
+            if (t == Grid::TileType::Water)     return false; // Foxes can't stand in water.
+            if (t == Grid::TileType::Shrubbery) return false; // Foxes can’t stand in bushes.
+            if (isOccupiedByRabbit(x, y) || isOccupiedByFox(x, y) || isOccupiedByHawk(x, y)) return false;
+            return true;
+        };
+
+        std::vector<std::pair<std::size_t,std::size_t>> candidates;
+        auto collectAdj = [&](const Fox& r){
+            constexpr std::pair<int,int> dirs[4]{{+1,0},{-1,0},{0,+1},{0,-1}};
+            for (auto [dx,dy] : dirs) {
+                long long nx = (long long)r.x() + dx, ny = (long long)r.y() + dy;
+                if (nx >= 0 && ny >= 0 && validBabyPosition((std::size_t)nx, (std::size_t)ny))
+                    candidates.emplace_back((std::size_t)nx, (std::size_t)ny);
+            }
+        };
+        collectAdj(self);
+        collectAdj(m_foxes[mateIdx]);
+
+        if (!candidates.empty()) {
+            std::uniform_int_distribution<std::size_t> pick(0, candidates.size()-1);
+            auto [bx, by] = candidates[pick(m_rng)];
+
+            Fox baby = Fox::makeOffspring(self, m_foxes[mateIdx], bx, by, m_rng);
+            newborns.push_back(baby);
+
+            self.resetLibido();
+            self.setEnergy(self.energy() - 0.4);
+            if (self.energy() <= 0.0) self.setDead();
+            self.resetWaitTime();
+
+            Fox& partner = m_foxes[mateIdx];
+            if (!partner.isDead()) {
+                partner.resetLibido();
+                partner.setEnergy(partner.energy() - 0.4);
+                if (partner.energy() <= 0.0) partner.setDead();
+                partner.resetWaitTime();
+            }
+        }
+    }
+
+    self.resetWaitTime(); // Consume action from breeding
+}
+
+/// Attempt making for a libidinous hawk
+void Simulation::attemptMatingHawk(std::size_t i, std::vector<Hawk>& newborns) {
+    Hawk& self = m_hawks[i];
+    if (!self.readyToAct()) return;
+
+    // Hawks can be on any unoccupied tile.
+    Hawk::OccupancyQuery occExceptSelf = [&](std::size_t x, std::size_t y) {
+        return isOccupiedByRabbit(x, y) || isOccupiedByFox(x, y) || isOccupiedByHawk(x, y, i);
+    };
+
+    // Find closest compatible mate
+    bool found = false;
+    std::size_t mx = 0, my = 0;
+    std::size_t mateIdx = std::numeric_limits<std::size_t>::max();
+    int bestD2 = std::numeric_limits<int>::max();
+
+    self.forEachInSenseRadius(m_grid, [&](std::size_t x, std::size_t y, int d2) {
+        if (d2 >= bestD2) return;
+        auto j = hawkIndexAt(x, y, i);
+        if (!j) return;
+        const Hawk& other = m_hawks[*j];
+        if (other.isDead() || other.state() != Hawk::State::Libidinous) return;
+        found   = true;
+        bestD2  = d2;
+        mx      = x;  my = y;
+        mateIdx = *j;
+    });
+
+    if (!found) { (void)self.actIdle(m_grid, m_rng, occExceptSelf); return; }
+
+    // Step toward mate if not adjacent
+    if (!Hawk::isAdjacent(self.x(), self.y(), mx, my)) {
+        std::array<std::pair<int,int>,4> dirs{{ {+1,0},{-1,0},{0,+1},{0,-1} }};
+        std::sort(dirs.begin(), dirs.end(), [&](auto a, auto b){
+            const long long nxA = (long long)self.x() + a.first;
+            const long long nyA = (long long)self.y() + a.second;
+            const long long d2A = ((long long)mx - nxA)*((long long)mx - nxA)
+                                + ((long long)my - nyA)*((long long)my - nyA);
+            const long long nxB = (long long)self.x() + b.first;
+            const long long nyB = (long long)self.y() + b.second;
+            const long long d2B = ((long long)mx - nxB)*((long long)mx - nxB)
+                                + ((long long)my - nyB)*((long long)my - nyB);
+            return d2A < d2B;
+        });
+        for (auto [dx, dy] : dirs) {
+            if (self.tryStep(dx, dy, m_grid, occExceptSelf)) break;
+        }
+    }
+
+    // If adjacent try to mate
+    if (!self.isDead() && mateIdx != std::numeric_limits<std::size_t>::max()
+        && Hawk::isAdjacent(self.x(), self.y(), m_hawks[mateIdx].x(), m_hawks[mateIdx].y())) {
+
+        // Hawks can place babies on any open tile.
+        auto validBabyPosition = [&](std::size_t x, std::size_t y) -> bool {
+            if (x >= m_grid.width() || y >= m_grid.height()) return false;
+            if (isOccupiedByRabbit(x, y) || isOccupiedByFox(x, y) || isOccupiedByHawk(x, y)) return false;
+            return true;
+        };
+
+        std::vector<std::pair<std::size_t,std::size_t>> candidates;
+        auto collectAdj = [&](const Hawk& r){
+            constexpr std::pair<int,int> dirs[4]{{+1,0},{-1,0},{0,+1},{0,-1}};
+            for (auto [dx,dy] : dirs) {
+                long long nx = (long long)r.x() + dx, ny = (long long)r.y() + dy;
+                if (nx >= 0 && ny >= 0 && validBabyPosition((std::size_t)nx, (std::size_t)ny))
+                    candidates.emplace_back((std::size_t)nx, (std::size_t)ny);
+            }
+        };
+        collectAdj(self);
+        collectAdj(m_hawks[mateIdx]);
+
+        if (!candidates.empty()) {
+            std::uniform_int_distribution<std::size_t> pick(0, candidates.size()-1);
+            auto [bx, by] = candidates[pick(m_rng)];
+
+            Hawk baby = Hawk::makeOffspring(self, m_hawks[mateIdx], bx, by, m_rng);
+            newborns.push_back(baby);
+
+            self.resetLibido();
+            self.setEnergy(self.energy() - 0.4);
+            if (self.energy() <= 0.0) self.setDead();
+            self.resetWaitTime();
+
+            Hawk& partner = m_hawks[mateIdx];
+            if (!partner.isDead()) {
+                partner.resetLibido();
+                partner.setEnergy(partner.energy() - 0.4);
+                if (partner.energy() <= 0.0) partner.setDead();
+                partner.resetWaitTime();
+            }
+        }
+    }
+
+    self.resetWaitTime(); // consume action
 }
 
 /**
@@ -509,6 +731,10 @@ void Simulation::stepFoxes() {
             return this->eatOneAdjacentRabbit(fx, fy);
         }
     };
+
+    // Vector to hold newly created fox offspring
+    std::vector<Fox> newbornFoxes;
+
     // Updates each foxes internal stats each step.
     for (auto& f : m_foxes) f.update();
 
@@ -538,12 +764,17 @@ void Simulation::stepFoxes() {
                 (void)f.actIdle(m_grid, m_rng, occ);
                 break;
             case Fox::State::Libidinous:
-                (void)f.actIdle(m_grid, m_rng, occ); // I'm not sure if I'm even supposed to add this so I'll just leave it for now?
+                attemptMatingFox(i, newbornFoxes);
                 break;
             case Fox::State::Dead:
                 break;
             }
         }
+
+    // If any new foxes were born, add them to the simulation.
+    if (!newbornFoxes.empty()) {
+        m_foxes.insert(m_foxes.end(), newbornFoxes.begin(), newbornFoxes.end());
+    }
 
     // Dead foxes are removed at the end of the step.
     m_foxes.erase(
@@ -566,6 +797,10 @@ void Simulation::stepHawks() {
             return this->eatOneAdjacentRabbit(hx, hy);
         }
     };
+
+    /// Vector to hold newly created hawk offspring
+    std::vector<Hawk> newbornHawks;
+
     // Updates each hawks internal stats each step.
     for (auto& h : m_hawks) h.update();
 
@@ -598,12 +833,17 @@ void Simulation::stepHawks() {
                 (void)h.actIdle(m_grid, m_rng, occ);
                 break;
             case Hawk::State::Libidinous:
-                (void)h.actIdle(m_grid, m_rng, occ); // I'm not sure if I'm even supposed to add this so I'll just leave it for now?
+                attemptMatingHawk(i, newbornHawks);
                 break;
             case Hawk::State::Dead:
                 break;
             }
         }
+
+    // If any new hawks were born, add them to the simulation.
+    if (!newbornHawks.empty()) {
+    m_hawks.insert(m_hawks.end(), newbornHawks.begin(), newbornHawks.end());
+    }
 
     // Dead hawks are removed at the end of the step.
     m_hawks.erase(

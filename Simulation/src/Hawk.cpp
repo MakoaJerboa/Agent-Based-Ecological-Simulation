@@ -75,6 +75,61 @@ void Hawk::update() {
     if (m_waitTime > 0) --m_waitTime;
 }
 
+/// Helper function for clamping Gaussian samples
+double Hawk::sampleGaussianClamped(double mean, double sd,
+                                   double lo, double hi,
+                                   std::mt19937* rng)
+{
+    if (!rng || sd <= 0.0) {
+        return std::min(hi, std::max(lo, mean));
+    }
+    std::normal_distribution<double> dist(mean, sd);
+    double v = dist(*rng);
+    if (!std::isfinite(v)) v = mean;
+    return std::min(hi, std::max(lo, v));
+}
+
+/// Create a new hawk offspring
+Hawk Hawk::makeOffspring(const Hawk& a, const Hawk& b,
+                         std::size_t x, std::size_t y, std::mt19937& rng)
+{
+    const double meanAD   = 0.5 * (double(a.actionDelay()) + double(b.actionDelay()));
+    const double meanLG   = 0.5 * (a.libidoGainPerStep() + b.libidoGainPerStep());
+    const double meanThT  = 0.5 * (a.thirstThreshold()   + b.thirstThreshold());
+    const double meanEnT  = 0.5 * (a.energyThreshold()   + b.energyThreshold());
+    const double meanLbT  = 0.5 * (a.libidoThreshold()   + b.libidoThreshold());
+    const double meanRest = 0.5 * (a.restlessness()      + b.restlessness());
+
+    const double adSD   = std::max(0.0, 0.2 * meanAD);
+    const double lgSD   = std::max(0.0, 0.2 * meanLG);
+    const double thtSD  = std::max(0.0, 0.2 * meanThT);
+    const double entSD  = std::max(0.0, 0.2 * meanEnT);
+    const double lbtSD  = std::max(0.0, 0.2 * meanLbT);
+    const double rstSD  = std::max(0.0, 0.2 * meanRest);
+
+    int    childAD   = (int)std::lround(sampleGaussianClamped(meanAD, adSD, 1.0, 1000.0, &rng));
+    double childLG   =        sampleGaussianClamped(meanLG,   lgSD,  0.0, 1.0,    &rng);
+    double childThT  =        sampleGaussianClamped(meanThT,  thtSD, 0.0, 1.0,    &rng);
+    double childEnT  =        sampleGaussianClamped(meanEnT,  entSD, 0.0, 1.0,    &rng);
+    double childLbT  =        sampleGaussianClamped(meanLbT,  lbtSD, 0.0, 1.0,    &rng);
+    double childRest =        sampleGaussianClamped(meanRest, rstSD, 0.0, 1.0,    &rng);
+
+    return Hawk(
+        x, y,
+        /*actionDelay*/ childAD,
+        /*energyThreshold*/ childEnT,
+        /*thirstThreshold*/ childThT,
+        /*libidoThreshold*/ childLbT,
+        /*libidoGainPerStep*/ childLG,
+        /*restlessness*/ childRest,
+        /*energy*/ 0.6,
+        /*thirst*/ 0.0,
+        /*libido*/ 0.0,
+        /*waitTime*/ 0,
+        /*state*/ State::Idle
+    );
+}
+
 // Helper for checking adjacency
 bool Hawk::isAdjacent(std::size_t ax, std::size_t ay, std::size_t bx, std::size_t by) {
     const long long dx = static_cast<long long>(ax) - static_cast<long long>(bx);
@@ -92,6 +147,9 @@ bool Hawk::validDestination(std::size_t nx, std::size_t ny,
 
 // When an action is used wait time should be reset.
 void Hawk::consumeAction() { m_waitTime = m_actionDelay; }
+
+// Hawk is ready to act if not dead and wait time is 0.
+bool Hawk::readyToAct() const { return m_state != State::Dead && m_waitTime == 0; }
 
 // Mark hawk as dead
 bool Hawk::isDead() const { return m_state == State::Dead; }

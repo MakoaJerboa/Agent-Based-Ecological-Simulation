@@ -55,6 +55,7 @@ public:
 
     // Check current state
     State checkState() const;
+    bool readyToAct() const; // Fox is ready to act if not dead and wait time is 0.
 
     // Getters
     std::size_t x() const; std::size_t y() const;
@@ -63,6 +64,9 @@ public:
     double energyThreshold() const; double thirstThreshold() const; double libidoThreshold() const;
     double restlessness() const; double libidoGainPerStep() const;
     State state() const; bool isDead() const;
+    using CellHandler = std::function<void(std::size_t,std::size_t,int)>;
+    void forEachInSenseRadius(const Grid& grid, const CellHandler& visit) const;
+    bool tryStep(int dx, int dy, const Grid& grid, OccupancyQuery occ);
 
     // Setters and mutators
     void setLocation(std::size_t nx, std::size_t ny);
@@ -75,6 +79,15 @@ public:
 
     // Helper for checking adjacency
     static bool isAdjacent(std::size_t ax, std::size_t ay, std::size_t bx, std::size_t by);
+
+    // Create a new fox offspring
+    static Fox makeOffspring(const Fox& a, const Fox& b,
+                            std::size_t x, std::size_t y, std::mt19937& rng);
+
+    // Gaussian sample and clamp
+    static double sampleGaussianClamped(double mean, double sd,
+                                        double lo = 0.0, double hi = 1.0,
+                                        std::mt19937* rng = nullptr);
 
 private:
 
@@ -103,11 +116,6 @@ private:
 
     bool findNearestWater(const Grid& grid,
                           std::size_t& outX, std::size_t& outY, int& outDist2) const;
-
-    using CellHandler = std::function<void(std::size_t,std::size_t,int)>;
-    void forEachInSenseRadius(const Grid& grid, const CellHandler& visit) const;
-
-    bool tryStep(int dx, int dy, const Grid& grid, OccupancyQuery occ);
 
     bool stepRandomly(const Grid& grid, std::mt19937& rng, const OccupancyQuery& isOccupied);
 };

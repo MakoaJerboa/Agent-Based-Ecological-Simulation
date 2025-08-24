@@ -107,6 +107,14 @@ private:
     bool isOccupied(std::size_t x, std::size_t y) const;
     void attemptMating(std::size_t i, std::vector<Rabbit>& newborns);
 
+    // Predator helpers for searching and mating
+    std::optional<std::size_t> foxIndexAt(std::size_t x, std::size_t y,
+                                          std::optional<std::size_t> ignore = std::nullopt) const;
+    void attemptMatingFox(std::size_t i, std::vector<Fox>& newborns);
+    std::optional<std::size_t> hawkIndexAt(std::size_t x, std::size_t y,
+                                           std::optional<std::size_t> ignore = std::nullopt) const;
+    void attemptMatingHawk(std::size_t i, std::vector<Hawk>& newborns);
+
     /// Step callback for each rabbit.
     StepCallback m_stepCallback;
 

@@ -1,5 +1,5 @@
 ### Section 4.0.2
-Used `./RabbitSim -N 10 -M 10 -r 10` to run simulation, save CSV and plot graphs.
+Used `./build/bin/RabbitSim -N 10 -M 10 -r 10` to run simulation, save CSV and plot graphs.
 
 ### Section 5.1
 - Since some behaviours such as hunger and energy are shared between animals, a class could be created to contain these behaviours.
@@ -8,4 +8,4 @@ Used `./RabbitSim -N 10 -M 10 -r 10` to run simulation, save CSV and plot graphs
 - Each animal would also need to be given some sort of species tag so other animals can identify them and behave correctly. Foxes should hunt rabbits when hungry and rabbits should only attempt to mate with other rabbits.
 
 ### Section 6
-Used `./EcoSim -N 10 -M 10 -r 10 -f 2 -k 2` to run simulation, save CSV and plot graphs.
+Used `./build/bin/EcoSim -N 10 -M 10 -r 10 -f 2 -k 2` to run simulation, save CSV and plot graphs.
